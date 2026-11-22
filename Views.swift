@@ -303,31 +303,37 @@ struct PanelView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if model.checkedOnce && !model.online {
-                offline
+            if model.env.isPs4 {
+                ps4PanelContent
+            } else if model.env.isTv {
+                tvPanelContent
             } else {
-                if metrics != nil {
-                    tiles
-                    network
+                if model.checkedOnce && !model.online {
+                    offline
+                } else {
+                    if metrics != nil {
+                        tiles
+                        network
+                    }
+                    quick
+                    access
+                    if model.status != nil {
+                        authCard
+                        filesCard
+                    }
+                    if let services = metrics?.services, !services.isEmpty { servicesCard(services) }
+                    if let top = metrics?.top, !top.isEmpty { processesCard(top) }
                 }
-                quick
-                access
-                if model.status != nil {
-                    authCard
-                    filesCard
+                if let request = model.passwordRequest {
+                    PasswordForm(request: request, isMac: model.env.isMac)
                 }
-                if let services = metrics?.services, !services.isEmpty { servicesCard(services) }
-                if let top = metrics?.top, !top.isEmpty { processesCard(top) }
-            }
-            if let request = model.passwordRequest {
-                PasswordForm(request: request)
-            }
-            if let target = model.credentialRequest {
-                CredentialForm(target: target,
-                               onSave: { credential in Task { await model.saveCredential(credential, for: target) } },
-                               onCancel: { model.credentialRequest = nil })
-            } else {
-                connectCard
+                if let target = model.credentialRequest {
+                    CredentialForm(target: target,
+                                   onSave: { credential in Task { await model.saveCredential(credential, for: target) } },
+                                   onCancel: { model.credentialRequest = nil })
+                } else {
+                    connectCard
+                }
             }
             if let notice = model.notice {
                 Label(notice.text, systemImage: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -354,24 +360,29 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Menu {
                     ForEach(model.environments) { environment in
-                        Button { model.select(environment.id) } label: {
-                            Label(environment.name, systemImage: environment.id == model.environmentID ? "checkmark" : "server.rack")
+                        Button { model.selectEnvironment(environment.id) } label: {
+                            Label(environment.name, systemImage: environment.id == model.environmentID ? "checkmark" : environment.menuSymbol)
                         }
                     }
                     Divider()
                     Button("Adicionar ambiente…") { openWizard() }
                     Button("Remover \(model.env.name)…") { confirmRemoveEnvironment() }
-                        .disabled(model.environments.isEmpty || model.phase != .idle)
+                        .disabled(model.environments.isEmpty || model.phase != .idle || model.env.isLocalMac)
                 } label: {
                     // The same environment pill as the main window's top bar.
                     HStack(spacing: 8) {
                         ZStack {
-                            if model.checkedOnce { SoftGlow(color: model.online ? Neon.green : Neon.red, width: 22, height: 22, peak: 0.55) }
-                            Circle().fill(!model.checkedOnce ? Color.gray : (model.online ? Neon.green : Neon.red)).frame(width: 8, height: 8)
+                            if model.checkedOnce { SoftGlow(color: model.presenceColor, width: 22, height: 22, peak: 0.55) }
+                            Circle().fill(model.presenceColor).frame(width: 8, height: 8)
                         }
                         .frame(width: 14)
+                        if model.env.isSpecialDevice {
+                            Image(systemName: model.env.menuSymbol)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                        }
                         Text(model.env.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        Text(!model.checkedOnce ? "verificando…" : (model.clientRunning ? "conectado" : (model.online ? "online" : "offline")))
+                        Text(model.presenceLabel)
                             .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(.white.opacity(0.5))
                     }
@@ -404,23 +415,143 @@ struct PanelView: View {
 
     private var subtitle: String {
         guard model.checkedOnce else { return "Verificando…" }
+        if model.env.isPs4 {
+            guard let ps4 = model.ps4Status else { return "Sem resposta via RPi" }
+            var parts = [ps4.stateTitle]
+            if let fw = ps4.firmware, !fw.isEmpty { parts.append("FW \(fw)") }
+            if let app = ps4.runningApp, !app.isEmpty { parts.append(app) }
+            else if let ip = ps4.ip { parts.append(ip) }
+            return parts.joined(separator: " · ")
+        }
+        if model.env.isTv {
+            guard let tv = model.tvStatus else { return "Sem resposta via RPi" }
+            var parts = [tv.powerTitle]
+            if let modelName = tv.model, !modelName.isEmpty { parts.append(modelName) }
+            if let os = tv.os, !os.isEmpty { parts.append(os) }
+            parts.append(tv.paired ? "pareada" : "não pareada")
+            return parts.joined(separator: " · ")
+        }
         guard let status = model.status else { return model.online ? "Sem SSH: só o estado das portas" : "Sem resposta" }
         var parts = [status.hostname, "ligado há " + formatUptime(status.uptimeSeconds)]
         if let os = status.metrics?.osName { parts.insert(os, at: 1) }
         return parts.joined(separator: " · ")
     }
 
+    private var ps4PanelContent: some View {
+        let ps4 = model.ps4Status
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(title: "PlayStation 4", summary: ps4?.ip ?? model.env.lanHost ?? "")
+                FlowLayout {
+                    Chip(text: "FTP 2121", state: model.checkedOnce ? (ps4?.ports.ftp ?? false) : nil)
+                    Chip(text: "BinLoader 9090", state: model.checkedOnce ? (ps4?.ports.binLoader ?? false) : nil)
+                    Chip(text: "Klog 3232", state: model.checkedOnce ? (ps4?.ports.klog ?? false) : nil)
+                    Chip(text: "Remote Play", state: model.checkedOnce ? (ps4?.ports.remotePlay ?? false) : nil)
+                }
+                if let app = ps4?.runningApp, !app.isEmpty {
+                    Label(app, systemImage: "play.circle.fill").font(.caption).foregroundStyle(theme.accent)
+                }
+            }
+            .card()
+
+            HStack(alignment: .top, spacing: 0) {
+                QuickOrb(icon: "folder.fill", title: "Finder", detail: "WebDAV", theme: theme) {
+                    if let url = URL(string: ps4?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                QuickOrb(icon: "terminal.fill", title: "ps4 shell", detail: "Terminal", theme: theme) {
+                    model.openPs4ShellTerminal()
+                }
+                QuickOrb(icon: "folder.badge.gearshape", title: "Arquivos", detail: "FTP", theme: theme) {
+                    MainWindowController.shared.show(model: model, section: .files)
+                }
+                QuickOrb(icon: "macwindow", title: "Janela", detail: "abrir o app", theme: theme) {
+                    MainWindowController.shared.show(model: model, section: .dashboard)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var tvPanelContent: some View {
+        let tv = model.tvStatus
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(title: "Smart TV", summary: tv?.paired == true ? "Pareada" : "Não pareada")
+                HStack(spacing: 8) {
+                    Button {
+                        Task { _ = await model.runTvAction(action: "wake") }
+                    } label: { Label("Ligar (WoL)", systemImage: "bolt.circle.fill") }
+                    Button {
+                        Task { _ = await model.runTvAction(action: "power-off") }
+                    } label: { Label("Desligar", systemImage: "power") }
+                    if tv?.paired != true {
+                        Button {
+                            Task { _ = await model.runTvAction(action: "pair"); await model.refresh() }
+                        } label: { Label("Parear", systemImage: "link") }
+                    }
+                }
+                .buttonStyle(GlassButtonStyle())
+            }
+            .card()
+
+            HStack(alignment: .top, spacing: 0) {
+                QuickOrb(icon: "speaker.wave.1.fill", title: "Vol −", detail: "diminuir", theme: theme) {
+                    Task { _ = await model.runTvAction(action: "volume-down") }
+                }
+                QuickOrb(icon: "speaker.slash.fill", title: "Mute", detail: "silenciar", theme: theme) {
+                    Task { _ = await model.runTvAction(action: "mute") }
+                }
+                QuickOrb(icon: "speaker.wave.3.fill", title: "Vol +", detail: "aumentar", theme: theme) {
+                    Task { _ = await model.runTvAction(action: "volume-up") }
+                }
+                QuickOrb(icon: "house.fill", title: "Home", detail: "menu TV", theme: theme) {
+                    Task { _ = await model.runTvAction(action: "key", key: "HOME") }
+                }
+                QuickOrb(icon: "av.remote.fill", title: "Controle", detail: "abrir janela", theme: theme) {
+                    MainWindowController.shared.show(model: model, section: .dashboard)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
     private var offline: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if model.environments.isEmpty {
                 Label("Nenhum ambiente configurado", systemImage: "plus.circle").font(.callout.weight(.medium))
                 Text("Adicione a primeira máquina: o assistente testa o SSH, prepara o compartilhamento de tela e fixa o certificado.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Adicionar ambiente…") { openWizard() }.buttonStyle(GlassButtonStyle())
             } else {
-                Label("Home Lab fora de alcance", systemImage: "wifi.slash").font(.callout.weight(.medium))
-                Text("Nem SSH nem as portas RDP responderam. Confira se o Tailscale está ligado neste Mac e se o host está ligado.")
+                Label("\(model.env.name) fora de alcance", systemImage: "wifi.slash").font(.callout.weight(.medium))
+                Text("Nem SSH nem as portas RDP responderam. Você pode acordar o host via Wake-on-LAN pelo Raspberry Pi ou abrir Dispositivos LAN.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    if !model.env.isLocalMac && !model.env.isRpi {
+                        Button {
+                            Task { await model.wakeCurrentHostViaRpi() }
+                        } label: {
+                            if model.busyAction != nil {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Acordando…")
+                                }
+                            } else {
+                                Label("Acordar via RPi (WoL)", systemImage: "bolt.circle.fill")
+                            }
+                        }
+                        .buttonStyle(GlassButtonStyle())
+                        .disabled(model.busyAction != nil)
+                    }
+                    Button {
+                        MainWindowController.shared.show(model: model, section: .network, networkTab: .devices)
+                    } label: {
+                        Label("Dispositivos LAN", systemImage: "rectangle.connected.to.line.below")
+                    }
+                    .buttonStyle(GlassButtonStyle())
+                }
             }
         }
         .card()
@@ -482,7 +613,7 @@ struct PanelView: View {
                 }
             }
         } else {
-            MetricTile(title: "GPU", icon: "cube.transparent", value: "—", footnote: "nvidia-smi indisponível") { Color.clear }
+            MetricTile(title: "GPU", icon: "cube.transparent", value: "—", footnote: model.env.isMac ? "Apple Silicon integrada" : "nvidia-smi indisponível") { Color.clear }
         }
     }
 
@@ -543,21 +674,51 @@ struct PanelView: View {
         let locked = model.status?.lockedKeyrings.count ?? 0
         let busy = model.busyAction != nil
         return HStack(alignment: .top, spacing: 0) {
-            if model.clientRunning {
-                QuickOrb(icon: "stop.fill", title: "Encerrar", detail: "sessão RDP", theme: theme) { Task { await model.disconnect() } }
+            if model.env.isLocalMac {
+                QuickOrb(icon: "folder.fill", title: "Finder", detail: "pasta pessoal", theme: theme) {
+                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
+                }
+                QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "local", theme: theme) {
+                    model.openTerminal()
+                }
+                QuickOrb(icon: "network", title: "DNS", detail: "limpar cache", theme: theme, enabled: !busy) {
+                    Task { await model.systemAction("flush-dns", label: "Limpar DNS") }
+                }
+                QuickOrb(icon: "memorychip.fill", title: "Cache", detail: "purgar RAM", theme: theme, enabled: !busy) {
+                    Task { await model.systemAction("drop-caches", label: "Purgar RAM") }
+                }
+                QuickOrb(icon: "macwindow", title: "Janela", detail: "abrir o app", theme: theme) { MainWindowController.shared.show(model: model) }
+            } else if model.env.isRpi {
+                QuickOrb(icon: "bolt.circle.fill", title: "Acordar Lab", detail: "WoL via RPi", theme: theme, enabled: !busy) {
+                    Task { await model.wakeHostViaRpi(deviceId: "homelab", label: "Home Lab", wait: true) }
+                }
+                QuickOrb(icon: "rectangle.connected.to.line.below", title: "Disp. LAN", detail: "escanear rede", theme: theme) {
+                    MainWindowController.shared.show(model: model, section: .network, networkTab: .devices)
+                }
+                QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "SSH", theme: theme, enabled: model.sshAlias != nil) {
+                    model.openTerminal()
+                }
+                QuickOrb(icon: "memorychip.fill", title: "Cache", detail: "liberar", theme: theme, enabled: !busy && model.sshAlias != nil) {
+                    Task { await model.systemAction("drop-caches", label: "Liberar cache") }
+                }
+                QuickOrb(icon: "macwindow", title: "Janela", detail: "abrir o app", theme: theme) { MainWindowController.shared.show(model: model) }
             } else {
-                QuickOrb(icon: "play.fill", title: "Conectar", detail: "últimas opções", theme: theme,
-                         enabled: model.ports[model.effectiveTarget.rawValue] == true && model.phase == .idle) { Task { await model.connect() } }
+                if model.clientRunning {
+                    QuickOrb(icon: "stop.fill", title: "Encerrar", detail: "sessão RDP", theme: theme) { Task { await model.disconnect() } }
+                } else {
+                    QuickOrb(icon: "play.fill", title: "Conectar", detail: "últimas opções", theme: theme,
+                             enabled: model.ports[model.effectiveTarget.rawValue] == true && model.phase == .idle) { Task { await model.connect() } }
+                }
+                QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "SSH", theme: theme, enabled: model.sshAlias != nil) {
+                    model.openTerminal()
+                }
+                QuickOrb(icon: "key.fill", title: "Cofres", detail: locked > 0 ? "destrancar \(locked)" : "abertos", theme: theme,
+                         enabled: locked > 0 && !busy) { Task { await model.unlockKeyrings() } }
+                QuickOrb(icon: "memorychip.fill", title: "Cache", detail: "liberar", theme: theme, enabled: !busy && model.sshAlias != nil) {
+                    Task { await model.systemAction("drop-caches", label: "Liberar cache") }
+                }
+                QuickOrb(icon: "macwindow", title: "Janela", detail: "abrir o app", theme: theme) { MainWindowController.shared.show(model: model) }
             }
-            QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "SSH", theme: theme, enabled: model.sshAlias != nil) {
-                if let url = model.sshAlias.flatMap({ URL(string: "ssh://" + $0) }) { NSWorkspace.shared.open(url) }
-            }
-            QuickOrb(icon: "key.fill", title: "Cofres", detail: locked > 0 ? "destrancar \(locked)" : "abertos", theme: theme,
-                     enabled: locked > 0 && !busy) { Task { await model.unlockKeyrings() } }
-            QuickOrb(icon: "memorychip.fill", title: "Cache", detail: "liberar", theme: theme, enabled: !busy && model.sshAlias != nil) {
-                Task { await model.systemAction("drop-caches", label: "Liberar cache") }
-            }
-            QuickOrb(icon: "macwindow", title: "Janela", detail: "abrir o app", theme: theme) { MainWindowController.shared.show(model: model) }
         }
         .padding(.vertical, 2)
     }
@@ -594,26 +755,39 @@ struct PanelView: View {
 
     private var access: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "Acesso remoto", summary: clientSummary)
-            FlowLayout {
-                Chip(text: "Sessão · \(model.env.sessionPort)", state: portState("session"))
-                if let login = model.env.loginPort { Chip(text: "Login · \(login)", state: portState("login")) }
-                Chip(text: model.sshAlias.map { "SSH · " + $0 } ?? "SSH", state: model.checkedOnce ? model.sshAlias != nil : nil)
-                if model.env.lanHost != nil {
-                    Chip(text: model.ports["smb"] == true ? "SMB · LAN" : "SMB · fora da LAN", state: portState("smb"))
+            SectionTitle(title: "Acesso remoto", summary: model.env.isLocalMac ? "Este Mac" : clientSummary)
+            if model.env.isLocalMac {
+                FlowLayout {
+                    Chip(text: "VNC · 5900", state: portState("vnc"))
+                    Chip(text: "SSH · 22", state: portState("ssh"))
+                    Chip(text: "SMB · 445", state: portState("smb"))
+                    Chip(text: "API · 7420", state: portState("agent"))
                 }
-            }
-            if let status = model.status {
-                ForEach(monitorLines(status), id: \.self) { line in
-                    Label(line, systemImage: "display").font(.caption).foregroundStyle(.secondary)
+                ForEach(model.displays) { display in
+                    Label("\(display.name) · \(display.size.width)×\(display.size.height)", systemImage: "display")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                if status.locked == true {
-                    Label("Tela do host bloqueada: o compartilhamento pode cair", systemImage: "lock.fill")
-                        .font(.caption).foregroundStyle(.orange)
+            } else {
+                FlowLayout {
+                    Chip(text: "Sessão · \(model.env.sessionPort)", state: portState("session"))
+                    if let login = model.env.loginPort { Chip(text: "Login · \(login)", state: portState("login")) }
+                    Chip(text: model.sshAlias.map { "SSH · " + $0 } ?? "SSH", state: model.checkedOnce ? model.sshAlias != nil : nil)
+                    if model.env.lanHost != nil {
+                        Chip(text: model.ports["smb"] == true ? "SMB · LAN" : "SMB · fora da LAN", state: portState("smb"))
+                    }
                 }
-                if !status.remoteDesktopActive {
-                    Label("Serviço GNOME Remote Desktop parado", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
+                if let status = model.status {
+                    ForEach(monitorLines(status), id: \.self) { line in
+                        Label(line, systemImage: "display").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if status.locked == true {
+                        Label("Tela do host bloqueada: o compartilhamento pode cair", systemImage: "lock.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if !status.remoteDesktopActive {
+                        Label("Serviço GNOME Remote Desktop parado", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
             }
         }
@@ -695,33 +869,40 @@ struct PanelView: View {
     private var authCard: some View {
         let status = model.status
         let lockedRings = status?.lockedKeyrings ?? []
+        let presets = model.env.isMac ? AdminAction.macPresets : AdminAction.presets
         return VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "Autenticação do host",
+            SectionTitle(title: model.env.isLocalMac ? "Administração deste Mac" : "Autenticação do host",
                          summary: status?.sudoNeedsPassword == false ? "sudo sem senha" : "sudo pede senha",
                          expanded: $showAuth)
             if showAuth {
-                authRow(icon: status?.locked == true ? "lock.fill" : "lock.open",
-                        title: "Tela", detail: status?.locked == true ? "bloqueada" : "desbloqueada",
-                        warn: status?.locked == true) {
-                    Button("Desbloquear") { Task { await model.unlockScreen() } }.disabled(status?.locked != true)
-                }
-                authRow(icon: "key", title: "Cofres",
-                        detail: lockedRings.isEmpty ? "todos abertos" : lockedRings.map(\.label).joined(separator: ", ") + " trancado",
-                        warn: !lockedRings.isEmpty) {
-                    Button("Destrancar") { Task { await model.unlockKeyrings() } }.disabled(lockedRings.isEmpty)
-                }
-                authRow(icon: "person.badge.shield.checkmark", title: "Diálogos de admin",
-                        detail: status?.polkitOpen == true ? "liberados sem senha" : "pedem senha na tela",
-                        warn: false) {
-                    if status?.polkitOpen == true {
-                        Button("Voltar a pedir") { Task { await model.setPolkit(false) } }
-                    } else {
-                        Button("Liberar…") { confirmPolkit() }
+                if model.env.isLocalMac {
+                    authRow(icon: "display", title: "Tela", detail: status?.locked == true ? "em repouso" : "ativa", warn: false) {
+                        Button("Acordar") { Task { await model.unlockScreen() } }
+                    }
+                } else {
+                    authRow(icon: status?.locked == true ? "lock.fill" : "lock.open",
+                            title: "Tela", detail: status?.locked == true ? "bloqueada" : "desbloqueada",
+                            warn: status?.locked == true) {
+                        Button("Desbloquear") { Task { await model.unlockScreen() } }.disabled(status?.locked != true)
+                    }
+                    authRow(icon: "key", title: "Cofres",
+                            detail: lockedRings.isEmpty ? "todos abertos" : lockedRings.map(\.label).joined(separator: ", ") + " trancado",
+                            warn: !lockedRings.isEmpty) {
+                        Button("Destrancar") { Task { await model.unlockKeyrings() } }.disabled(lockedRings.isEmpty)
+                    }
+                    authRow(icon: "person.badge.shield.checkmark", title: "Diálogos de admin",
+                            detail: status?.polkitOpen == true ? "liberados sem senha" : "pedem senha na tela",
+                            warn: false) {
+                        if status?.polkitOpen == true {
+                            Button("Voltar a pedir") { Task { await model.setPolkit(false) } }
+                        } else {
+                            Button("Liberar…") { confirmPolkit() }
+                        }
                     }
                 }
                 HStack(spacing: 8) {
                     Menu {
-                        ForEach(AdminAction.presets) { action in
+                        ForEach(presets) { action in
                             Button(action.title) { runAdmin(action) }
                         }
                     } label: { Label("Ação de administrador", systemImage: "bolt.shield").font(.caption) }
@@ -890,7 +1071,7 @@ struct PanelView: View {
             if row.entry.dir {
                 Button("Abrir como raiz") { model.setFileRoot(row.path) }
             } else {
-                Button("Baixar para Downloads") { Task { await model.download(row) } }
+                Button(model.env.isLocalMac ? "Mostrar no Finder" : "Baixar para Downloads") { Task { await model.download(row) } }
             }
         }
         .accessibilityElement(children: .combine)
@@ -899,7 +1080,32 @@ struct PanelView: View {
 
     // MARK: Connect
 
-    private var connectCard: some View {
+    @ViewBuilder private var connectCard: some View {
+        if model.env.isLocalMac {
+            let hostIP = metrics?.tailscaleIP ?? metrics?.lanIP ?? "localhost"
+            let apiURL = "http://\(hostIP):7420"
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(title: "Agente Tailscale (S24)", summary: model.ports["agent"] == true ? "ativo :7420" : "parado")
+                Text(apiURL).font(.system(.caption, design: .monospaced)).foregroundStyle(theme.accent).textSelection(.enabled)
+                HStack(spacing: 8) {
+                    Button("Copiar URL") { copyToPasteboard(apiURL); model.notice = Model.Notice(text: "URL do agente copiada.", isError: false) }
+                    Button("Copiar token") {
+                        if let token = model.readAgentToken() {
+                            copyToPasteboard(token)
+                            model.notice = Model.Notice(text: "Token do agente copiado.", isError: false)
+                        } else {
+                            model.notice = Model.Notice(text: "Token não encontrado em ~/.config/homelab-agent/token.", isError: true)
+                        }
+                    }
+                    Spacer()
+                    Button("Compartilhamento") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension") { NSWorkspace.shared.open(url) }
+                    }
+                }
+                .buttonStyle(GlassButtonStyle())
+            }
+            .card()
+        } else {
         VStack(alignment: .leading, spacing: 9) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {
@@ -980,6 +1186,7 @@ struct PanelView: View {
             // Fixed resolutions only make sense for a virtual screen.
             if newMode == .mirror && model.sizeTag != "full" { model.sizeTag = "fit" }
         }
+        }
     }
 
     private var fitLabel: String {
@@ -1013,14 +1220,39 @@ struct PanelView: View {
             Text(model.lastUpdate.map { "Atualizado " + $0.formatted(date: .omitted, time: .standard) } ?? "")
                 .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
             Spacer()
-            if let share = model.env.smbURL.flatMap(URL.init(string:)) {
-                Button { NSWorkspace.shared.open(share) } label: { Label("Finder", systemImage: "folder") }
-                    .disabled(model.ports["smb"] != true).help("Abre a pasta compartilhada no Finder (requer LAN)")
+            if model.env.isPs4 {
+                Button {
+                    if let url = URL(string: model.ps4Status?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: { Label("Finder", systemImage: "folder") }
+                    .help("Abre o WebDAV do PS4")
+                Button {
+                    model.openPs4ShellTerminal()
+                } label: { Label("ps4 shell", systemImage: "terminal") }
+                    .help("Abre o Terminal executando ps4 shell")
+            } else if model.env.isTv {
+                Button {
+                    MainWindowController.shared.show(model: model, section: .dashboard)
+                } label: { Label("Controle", systemImage: "av.remote.fill") }
+                    .help("Abre o controle remoto completo")
+            } else {
+                if model.env.isLocalMac {
+                    Button {
+                        let path = model.fileRoot.isEmpty ? NSHomeDirectory() : model.fileRoot
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    } label: { Label("Finder", systemImage: "folder") }
+                        .help("Abre a pasta atual no Finder")
+                } else if let share = model.env.smbURL.flatMap(URL.init(string:)) {
+                    Button { NSWorkspace.shared.open(share) } label: { Label("Finder", systemImage: "folder") }
+                        .disabled(model.ports["smb"] != true).help("Abre a pasta compartilhada no Finder (requer LAN)")
+                }
+                Button {
+                    model.openTerminal()
+                } label: { Label("Terminal", systemImage: "terminal") }
+                .disabled(!model.env.isLocalMac && model.sshAlias == nil)
+                .help(model.env.isLocalMac ? "Abre o Terminal neste Mac" : "Abre uma sessão SSH no Terminal")
             }
-            Button {
-                if let url = model.sshAlias.flatMap({ URL(string: "ssh://" + $0) }) { NSWorkspace.shared.open(url) }
-            } label: { Label("Terminal", systemImage: "terminal") }
-            .disabled(model.sshAlias == nil).help("Abre uma sessão SSH no Terminal")
             Menu {
                 Toggle("Abrir ao iniciar sessão", isOn: Binding(get: { model.launchAtLogin },
                                                                  set: { model.setLaunchAtLogin($0) }))
@@ -1033,8 +1265,10 @@ struct PanelView: View {
                     .disabled(updater.busy)
                 }
                 Button("Adicionar ambiente…") { openWizard() }
-                Button("Redefinir credencial de \(model.effectiveTarget.title.lowercased())…") { confirmReset() }
-                    .disabled(model.phase != .idle)
+                if !model.env.isLocalMac && !model.env.isSpecialDevice {
+                    Button("Redefinir credencial de \(model.effectiveTarget.title.lowercased())…") { confirmReset() }
+                        .disabled(model.phase != .idle)
+                }
                 Divider()
                 Button("Sair do Home Lab") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             } label: { Image(systemName: "ellipsis.circle") }
@@ -1057,6 +1291,7 @@ struct PanelView: View {
 
 struct PasswordForm: View {
     var request: Model.PasswordRequest
+    var isMac = false
     @State private var password = ""
     @State private var save = true
 
@@ -1064,7 +1299,7 @@ struct PasswordForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(request.title, systemImage: "lock.shield").font(.callout.weight(.medium))
             Text(request.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            SecureField("Senha do Linux", text: $password).textFieldStyle(.roundedBorder)
+            SecureField(isMac ? "Senha do macOS" : "Senha do Linux", text: $password).textFieldStyle(.roundedBorder)
                 .onSubmit { if !password.isEmpty { request.answer(password, save) } }
             HStack {
                 Toggle("Guardar no Keychain deste Mac", isOn: $save).font(.caption)
@@ -1155,7 +1390,7 @@ struct HomeLabApp: App {
             PanelView(model: model)
         } label: {
             // The brand glyph as a template image; a dot marks an open session.
-            if model.checkedOnce && !model.online {
+            if model.presence == .offline {
                 Image(systemName: "exclamationmark.triangle").accessibilityLabel("Home Lab offline")
             } else if let glyph = Assets.template(model.clientRunning ? "menubar-connected" : "menubar") {
                 Image(nsImage: glyph).accessibilityLabel("Home Lab")

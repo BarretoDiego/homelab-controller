@@ -15,7 +15,7 @@ cd "${0:A:h}"
 unset __CFBundleIdentifier   # tools started here must not borrow the identity of the app that ran this script
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 app="dist/Home Lab.app"
-sources=(Core.swift SelfTest.swift Logic.swift Views.swift Wizard.swift MainWindow.swift Services.swift Network.swift Update.swift)
+sources=(Core.swift SelfTest.swift Logic.swift Views.swift Wizard.swift MainWindow.swift Services.swift Network.swift DeviceViews.swift Update.swift HardwareCore.swift Hardware.swift MemoryExplorer.swift Maintenance.swift DeepAnalysis.swift Jobs.swift)
 
 rm -rf dist
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist/obj
@@ -35,6 +35,7 @@ rm -rf dist/obj
 
 cp Info.plist "$app/Contents/Info.plist"
 cp host/homelab-host.py "$app/Contents/Resources/homelab-host.py"
+[[ -f host/homelab-mac.py ]] && cp host/homelab-mac.py "$app/Contents/Resources/homelab-mac.py"
 cp "$deb" "$app/Contents/Resources/homelab-host.deb"
 cp assets/build/AppIcon.icns assets/build/menubar*.png "$app/Contents/Resources/"
 for hero in assets/generated/hero-*.png; do

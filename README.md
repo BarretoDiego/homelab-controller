@@ -15,6 +15,14 @@ Tudo passa por SSH. Nada fica instalado nem escutando no host além do RDP do pr
   editar arquivos de unidade e de compose.
 - **Rede**: portas abertas (com túnel SSH para as que só escutam no host), firewall ufw,
   publicações do Tailscale e túneis do Cloudflare.
+- **Memória**: composição da RAM, histórico, swap e pressão (PSI), quem está usando (processos,
+  containers, serviços, com parar/encerrar ali mesmo), limpeza (cache, compactação, swap) e os pentes por
+  slot, com marca, kit e aviso quando rodam abaixo da velocidade nominal. O explorador de memória mostra as
+  regiões de um processo em hexadecimal, procura e refina valores e grava bytes, sempre com confirmação.
+- **Hardware**: sistema, placa-mãe, BIOS, CPU, memória, GPU, discos (SMART), rede, sensores, PCI e USB,
+  tudo copiável por linha, por bloco ou inteiro (texto, Markdown, JSON); instala pelo apt as ferramentas
+  do host que faltarem (dmidecode, smartmontools, nvme-cli, lm-sensors…). Em **Upgrades**, a marca e o modelo
+  de cada peça, o que a placa aceita e o que vale comprar, com busca no Google Shopping, Mercado Livre e KaBuM!.
 - **Segurança**: destrancar tela e cofres do GNOME e rodar ações de administrador sem ir até o host.
 - **Ambientes**: várias máquinas, cada uma com certificado fixado e credenciais próprias no Keychain.
 
@@ -65,6 +73,7 @@ pura: planejamento da conexão, validações, decodificação do que o host resp
 | `Views.swift` | painel da barra de menus |
 | `MainWindow.swift`, `Services.swift`, `Network.swift`, `Wizard.swift` | janela principal e suas seções |
 | `Update.swift` | atualização pelo GitHub |
+| `HardwareCore.swift`, `Hardware.swift`, `MemoryExplorer.swift` | modelos e telas de Memória e Hardware |
 | `host/homelab-host.py` | lado Linux; o app o envia por SSH a cada chamada |
 | `packaging/` | `.deb`, artes derivadas e layout do DMG |
 | `assets/generated/` | artes originais e os prompts que as geraram |

@@ -322,7 +322,7 @@ struct LinkDiagram: View {
     var body: some View {
         HStack(spacing: 0) {
             node("laptopcomputer", "Este Mac", lit: true)
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || state == .idle || state == .failed)) { timeline in
+            TimelineView(.animation(paused: reduceMotion || state == .idle || state == .failed)) { timeline in
                 Canvas { context, size in
                     let y = size.height / 2
                     var line = Path()

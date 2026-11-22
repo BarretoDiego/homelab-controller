@@ -79,14 +79,42 @@ enum HostScript {
         }
         return ""
     }()
+    static let macText: String = {
+        let candidates = [Bundle.main.url(forResource: "homelab-mac", withExtension: "py"),
+                          ProcessInfo.processInfo.environment["HOMELAB_MAC_SCRIPT"].map { URL(fileURLWithPath: $0) }]
+        for case let url? in candidates {
+            if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
+        }
+        return ""
+    }()
     static var package: URL? { Bundle.main.url(forResource: "homelab-host", withExtension: "deb") }
+}
+
+/// Runs one command of the macOS script locally on this Mac.
+func localHostCall<T: Decodable>(_ command: String, _ parameters: [String: Any] = [:],
+                                 timeout: TimeInterval = 15, as type: T.Type = T.self) async -> T? {
+    guard !HostScript.macText.isEmpty else { return nil }
+    let pythonCandidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+    guard let python = pythonCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
+    var environment = ProcessInfo.processInfo.environment
+    let orbBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".orbstack/bin").path
+    let prefix = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:\(orbBin)"
+    if let existing = environment["PATH"], !existing.isEmpty {
+        environment["PATH"] = prefix + ":" + existing
+    } else {
+        environment["PATH"] = prefix
+    }
+    let input = hostScriptInput(script: HostScript.macText, parameters: parameters)
+    let result = await run(python, ["-", command], stdin: input, environment: environment, timeout: timeout)
+    return try? JSONDecoder().decode(T.self, from: Data(result.output.utf8))
 }
 
 /// Runs one command of the host script on the first SSH target that answers.
 func hostCall<T: Decodable>(_ targets: [String], _ command: String, _ parameters: [String: Any] = [:],
+                            script: String = HostScript.text,
                             timeout: TimeInterval = 12, as type: T.Type = T.self) async -> (target: String, value: T)? {
-    guard !HostScript.text.isEmpty else { return nil }
-    let input = hostScriptInput(script: HostScript.text, parameters: parameters)
+    guard !script.isEmpty else { return nil }
+    let input = hostScriptInput(script: script, parameters: parameters)
     for target in targets {
         let result = await ssh(target, "python3 - " + command, stdin: input, timeout: timeout)
         if let value = try? JSONDecoder().decode(T.self, from: Data(result.output.utf8)) { return (target, value) }
@@ -260,6 +288,10 @@ final class Model: ObservableObject {
     @Published var environmentID: String { didSet { defaults.set(environmentID, forKey: "environment") } }
 
     @Published var status: HostStatus?
+    @Published var ps4Status: Ps4StatusResponse?
+    @Published var tvStatus: TvStatusResponse?
+    @Published var tvNeedsPairing = false
+    @Published var ps4FilesPath = "/"
     @Published var history = History()
     @Published var link: TailscaleLink?
     @Published var sshAlias: String?
@@ -323,9 +355,17 @@ final class Model: ObservableObject {
     private let defaults = UserDefaults.standard
     private var client: Process?
     private var monitorList = ""
+    private var rpiAgentURL: URL?
+    private var rpiAgentCheckedAt: Date?
 
     init() {
-        environments = EnvironmentStore.load()
+        var loaded = EnvironmentStore.load()
+        if !loaded.contains(where: { $0.id == HostEnvironment.localMacID }) {
+            let localName = Host.current().localizedName ?? "Mac mini"
+            loaded.append(HostEnvironment.localMac(name: localName))
+            EnvironmentStore.save(loaded)
+        }
+        environments = loaded
         environmentID = defaults.string(forKey: "environment") ?? HostEnvironment.legacyID
         target = Target(rawValue: defaults.string(forKey: "target") ?? "") ?? .session
         mode = ScreenMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .virtual
@@ -359,14 +399,23 @@ final class Model: ObservableObject {
     }
 
     func select(_ id: String) {
-        guard id != environmentID, environments.contains(where: { $0.id == id }) else { return }
+        selectEnvironment(id)
+    }
+
+    func selectEnvironment(_ id: String) {
+        guard id != environmentID, let targetEnv = environments.first(where: { $0.id == id }) else { return }
         environmentID = id
         resetHostState()
+        let allowed = MainSection.available(for: targetEnv)
+        if !allowed.contains(MainWindowController.shared.navigator.section) {
+            MainWindowController.shared.navigator.section = .dashboard
+        }
         wake = true
     }
 
     private func resetHostState() {
-        status = nil; history = History(); link = nil; sshAlias = nil; ports = [:]; checkedOnce = false
+        status = nil; ps4Status = nil; tvStatus = nil; tvNeedsPairing = false; ps4FilesPath = "/"
+        history = History(); link = nil; sshAlias = nil; ports = [:]; checkedOnce = false
         notice = nil; actionOutput = nil; fileRoot = ""; listings = [:]; expandedFolders = []; system = nil
         editor = nil; closeAllTunnels()
     }
@@ -380,7 +429,7 @@ final class Model: ObservableObject {
     /// Forgets the environment and its secrets. The first helper's Keychain items are left alone:
     /// the old Desktop shortcuts still use them.
     func removeCurrentEnvironment() {
-        guard !environments.isEmpty else { return }
+        guard !environments.isEmpty, !env.isLocalMac else { return }
         let removed = env
         environments.removeAll { $0.id == removed.id }
         EnvironmentStore.save(environments)
@@ -399,7 +448,55 @@ final class Model: ObservableObject {
 
     // MARK: Status
 
-    var online: Bool { ports["session"] == true || ports["login"] == true || sshAlias != nil }
+    enum DevicePresence: Equatable {
+        case checking, online, standby, offline
+    }
+
+    var presence: DevicePresence {
+        guard checkedOnce else { return .checking }
+        if env.isPs4 {
+            guard let st = ps4Status else { return .offline }
+            if st.isStandby { return .standby }
+            if st.isAwake { return .online }
+            return .offline
+        }
+        if env.isTv {
+            guard let st = tvStatus else { return .offline }
+            if st.isStandby { return .standby }
+            if st.online && st.normalizedPower != "off" && st.normalizedPower != "offline" { return .online }
+            return .offline
+        }
+        return online ? .online : .offline
+    }
+
+    var presenceLabel: String {
+        switch presence {
+        case .checking: return "verificando…"
+        case .online:
+            if clientRunning { return "conectado" }
+            if env.isPs4 { return "acordado" }
+            return "online"
+        case .standby:
+            return env.isPs4 ? "repouso" : "standby"
+        case .offline:
+            return "offline"
+        }
+    }
+
+    var presenceColor: Color {
+        switch presence {
+        case .checking: return .gray
+        case .online: return Neon.green
+        case .standby: return Neon.amber
+        case .offline: return Neon.red
+        }
+    }
+
+    var online: Bool {
+        if env.isPs4 { return ps4Status?.isAwake == true }
+        if env.isTv { return tvStatus?.online == true }
+        return env.isLocalMac ? (status != nil || checkedOnce) : (ports["session"] == true || ports["login"] == true || sshAlias != nil)
+    }
     var mirrorSource: HostMonitor? { status?.mirrorSource }
     /// Mirroring needs a physical monitor on the host; without one the virtual screen is the only option.
     var effectiveMode: ScreenMode { effectiveTarget == .session && mode == .mirror && mirrorSource != nil ? .mirror : .virtual }
@@ -414,6 +511,42 @@ final class Model: ObservableObject {
         return SizeChoice(storage: sizeTag)
     }
 
+    func openTerminal() {
+        if env.isPs4 {
+            openPs4ShellTerminal()
+        } else if env.isLocalMac {
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+        } else if let url = sshAlias.flatMap({ URL(string: "ssh://" + $0) }) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openPs4ShellTerminal() {
+        Task {
+            _ = await run("/usr/bin/osascript", [
+                "-e", "tell application \"Terminal\" to do script \"ps4 shell\"",
+                "-e", "tell application \"Terminal\" to activate",
+            ], timeout: 10)
+        }
+    }
+
+    func readAgentToken() -> String? {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/homelab-agent/token")
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func callEnvironment<T: Decodable>(_ targetEnv: HostEnvironment, _ command: String, _ parameters: [String: Any] = [:],
+                                               timeout: TimeInterval = 15, as type: T.Type = T.self) async -> (target: String, value: T)? {
+        if targetEnv.isLocalMac {
+            guard let value = await localHostCall(command, parameters, timeout: timeout, as: type) else { return nil }
+            return ("local", value)
+        }
+        let script = targetEnv.isMac ? HostScript.macText : HostScript.text
+        return await hostCall(sshTargets, command, parameters, script: script, timeout: timeout, as: type)
+    }
+
     func refresh() async {
         guard !refreshing else { return }
         guard !environments.isEmpty else {
@@ -423,10 +556,50 @@ final class Model: ObservableObject {
         refreshing = true
         let env = env
         defer { refreshing = false }
+        if env.isPs4 {
+            let st = await loadPs4Status()
+            guard env.id == environmentID else { return }
+            ps4Status = st
+            checkedOnce = true
+            lastUpdate = Date()
+            return
+        }
+        if env.isTv {
+            let st = await loadTvStatus()
+            guard env.id == environmentID else { return }
+            tvStatus = st
+            if st?.paired == true { tvNeedsPairing = false }
+            checkedOnce = true
+            lastUpdate = Date()
+            return
+        }
+        if env.isLocalMac {
+            let probed: HostStatus? = await localHostCall("probe", ["ports": [22, 445, 5900, 7420]])
+            guard env.id == environmentID else { return }
+            var open: [String: Bool] = [:]
+            if let listening = probed?.listening {
+                open["vnc"] = listening.contains(5900)
+                open["ssh"] = listening.contains(22)
+                open["smb"] = listening.contains(445)
+                open["agent"] = listening.contains(7420)
+            }
+            displays = localDisplays(monitorList: monitorList)
+            sshAlias = "local"
+            status = probed
+            link = nil
+            if let metrics = status?.metrics { history.push(metrics) }
+            ports = open
+            otherClientPIDs = []
+            checkedOnce = true
+            lastUpdate = Date()
+            if fileRoot.isEmpty { fileRoot = status?.home ?? NSHomeDirectory() }
+            return
+        }
         let rdpPorts = [env.sessionPort] + (env.loginPort.map { [$0] } ?? [])
+        let script = env.isMac ? HostScript.macText : HostScript.text
         async let files: Bool? = env.lanHost == nil ? nil : portOpen(env.lanHost!, "445")
         async let probe: (target: String, value: HostStatus)? =
-            hostCall(sshTargets, "probe", ["sessionPort": env.sessionPort, "ports": rdpPorts])
+            hostCall(sshTargets, "probe", ["sessionPort": env.sessionPort, "ports": rdpPorts], script: script)
         async let ping: TailscaleLink? = env.tailscaleName == nil ? nil : tailscaleLink(env.tailscaleName!)
         // Listing monitors runs sdl-freerdp itself, so it must finish before looking for open clients.
         monitorList = await run(freerdpPath, ["/list:monitor"], mergeStderr: true, timeout: 6).output
@@ -650,40 +823,75 @@ final class Model: ObservableObject {
     /// keyring, NOPASSWD sudo) never see a prompt; otherwise the Keychain is tried before asking.
     /// One command of the host script, on the current environment.
     func host<T: Decodable>(_ command: String, _ parameters: [String: Any] = [:], timeout: TimeInterval = 15) async -> T? {
-        await hostCall(sshTargets, command, parameters, timeout: timeout)?.value
+        await callEnvironment(env, command, parameters, timeout: timeout)?.value
+    }
+
+    /// A read that shows more with root. Sudo without a password, then the password in the Keychain,
+    /// are tried quietly; only `ask` puts up the password prompt when neither is accepted.
+    func hostElevated<T: Decodable>(_ label: String, command: String, parameters: [String: Any] = [:],
+                                    timeout: TimeInterval, ask: Bool, accepted: (T) -> Bool) async -> T? {
+        if ask { return await privileged(label, command: command, parameters: parameters, timeout: timeout, accepted: accepted) }
+        guard let first: T = await host(command, parameters, timeout: timeout) else { return nil }
+        guard !accepted(first), let stored = await storedLinuxPassword() else { return first }
+        var params = parameters
+        params["password"] = stored
+        return await host(command, params, timeout: timeout) ?? first
     }
 
     func privileged<T: Decodable>(_ label: String, command: String, parameters: [String: Any],
                                           timeout: TimeInterval, accepted: (T) -> Bool) async -> T? {
+        let currentEnv = env
+        return await privileged(label, parameters: parameters, accepted: accepted) { params in
+            await self.callEnvironment(currentEnv, command, params, timeout: timeout)?.value
+        }
+    }
+
+    /// The password flow on any transport (SSH/local script, or an agent job): `call` runs the command with
+    /// the given params; nil means it produced no result. `noResponse` replaces the default notice then.
+    func privileged<T>(_ label: String, parameters: [String: Any], noResponse custom: String? = nil,
+                       accepted: (T) -> Bool, call: ([String: Any]) async -> T?) async -> T? {
         guard busyAction == nil else { return nil }
         busyAction = label
         defer { busyAction = nil }
-        let service = env.linuxPasswordService, name = env.name
+        let currentEnv = env
+        let service = currentEnv.linuxPasswordService, name = currentEnv.name
         var params = parameters
         let stored = await storedLinuxPassword()
         if let stored { params["password"] = stored }
-        guard var result: T = await hostCall(sshTargets, command, params, timeout: timeout)?.value else {
-            notice = Notice(text: "\(label): o host não respondeu por SSH.", isError: true)
+        let noResponse = custom ?? (currentEnv.isLocalMac ? "\(label): o script local do Mac não respondeu."
+                                                          : "\(label): o host não respondeu por SSH.")
+        guard var result: T = await call(params) else {
+            notice = Notice(text: noResponse, isError: true)
             return nil
         }
         var refusedBefore = stored != nil
         while !accepted(result) {
-            let message = refusedBefore ? "A senha foi recusada. Digite a senha do seu usuário no Linux."
+            let message: String
+            if currentEnv.isLocalMac {
+                message = refusedBefore ? "A senha foi recusada. Digite a senha de administrador deste Mac."
+                                        : "Digite a senha de administrador deste Mac."
+            } else if currentEnv.isMac {
+                message = refusedBefore ? "A senha foi recusada. Digite a senha do macOS no host."
+                                        : "O host pede a senha do macOS para isto."
+            } else {
+                message = refusedBefore ? "A senha foi recusada. Digite a senha do seu usuário no Linux."
                                         : "O host pede a senha do seu usuário no Linux para isto."
+            }
             guard let answer = await askPassword(title: label, message: message) else { return nil }
             params["password"] = answer.password
-            guard let retry: T = await hostCall(sshTargets, command, params, timeout: timeout)?.value else {
-                notice = Notice(text: "\(label): o host não respondeu por SSH.", isError: true)
+            guard let retry: T = await call(params) else {
+                notice = Notice(text: noResponse, isError: true)
                 return nil
             }
             result = retry
             refusedBefore = true
             if accepted(result) && answer.save {
                 let credential = Credential(username: "", password: answer.password)
+                let labelSuffix = currentEnv.isMac ? "senha do macOS" : "senha do Linux"
                 _ = try? await Task.detached {
                     try CredentialStore.delete(service: service, account: CredentialStore.linuxAccount)
                     try CredentialStore.store(credential, service: service, account: CredentialStore.linuxAccount,
-                                              label: "\(name) — senha do Linux")
+                                              label: "\(name) — \(labelSuffix)")
                 }.value
             }
         }
@@ -692,11 +900,17 @@ final class Model: ObservableObject {
 
     func unlockScreen() async {
         guard busyAction == nil else { return }
-        busyAction = "Desbloquear tela"
-        let result: UnlockScreenResult? = await hostCall(sshTargets, "unlock-screen")?.value
+        let currentEnv = env
+        busyAction = currentEnv.isLocalMac ? "Acordar tela" : "Desbloquear tela"
+        let result: UnlockScreenResult? = await callEnvironment(currentEnv, "unlock-screen")?.value
         busyAction = nil
-        notice = result?.ok == true ? Notice(text: "Pedido de desbloqueio enviado à sessão do host.", isError: false)
-                                    : Notice(text: "Não foi possível desbloquear a tela do host.", isError: true)
+        if currentEnv.isLocalMac {
+            notice = result?.ok == true ? Notice(text: "Sinal para acordar a tela enviado.", isError: false)
+                                        : Notice(text: "Não foi possível acordar a tela.", isError: true)
+        } else {
+            notice = result?.ok == true ? Notice(text: "Pedido de desbloqueio enviado à sessão do host.", isError: false)
+                                        : Notice(text: "Não foi possível desbloquear a tela do host.", isError: true)
+        }
         await refresh()
     }
 
@@ -746,6 +960,7 @@ final class Model: ObservableObject {
     // MARK: System controls
 
     func refreshSystem() async {
+        guard !env.isSpecialDevice else { return }
         let envID = environmentID
         let info: SystemInfo? = await host("system", timeout: 35)
         if envID == environmentID, let info { system = info }
@@ -765,12 +980,266 @@ final class Model: ObservableObject {
         await refresh()
     }
 
+    // MARK: Raspberry Pi LAN Bridge & Wake-on-LAN
+
+    var rpiEnvironment: HostEnvironment? {
+        environments.first(where: \.isRpi)
+    }
+
+    var rpiSSHTargets: [String] {
+        var targets: [String] = []
+        for t in (rpiEnvironment?.sshTargets ?? []) + ["rpi-ts", "rpi"] {
+            if !t.isEmpty && !targets.contains(t) { targets.append(t) }
+        }
+        return targets
+    }
+
+    /// Calls a command on the Raspberry Pi bridge regardless of which environment is currently selected.
+    /// Tries the HTTP :7420 agent on `demo-rpi` first, falling back to SSH (`rpi-ts`, `rpi`) running `homelab-host.py`.
+    func callRpiCommand<T: Decodable>(_ command: String, params: [String: Any] = [:],
+                                      timeout: TimeInterval = 30, as type: T.Type = T.self) async -> T? {
+        if let token = readAgentToken() {
+            if let cached = rpiAgentURL,
+               let checkedAt = rpiAgentCheckedAt,
+               Date().timeIntervalSince(checkedAt) < 120 {
+                let client = DeepAgentClient(base: cached, token: token)
+                if let value: T = try? await client.post("api/v1/cmd/\(command)", params, timeout: timeout, as: type) {
+                    return value
+                }
+                rpiAgentURL = nil
+                rpiAgentCheckedAt = nil
+            }
+            if let client = await probeRpiAgentClient(environments: environments, token: token) {
+                rpiAgentURL = client.base
+                rpiAgentCheckedAt = Date()
+                if let value: T = try? await client.post("api/v1/cmd/\(command)", params, timeout: timeout, as: type) {
+                    return value
+                }
+            }
+        }
+        return await hostCall(rpiSSHTargets, command, params, script: HostScript.text, timeout: timeout, as: type)?.value
+    }
+
+    func loadLanDevices(scan: Bool = true) async -> LanDevicesResponse? {
+        await callRpiCommand("lan-devices", params: ["scan": scan], timeout: scan ? 45 : 20, as: LanDevicesResponse.self)
+    }
+
+    func wakeLanDevice(deviceId: String? = nil, mac: String? = nil, wait: Bool = true, waitTimeout: Int = 35) async -> LanWakeResponse? {
+        var params: [String: Any] = ["wait": wait, "waitTimeout": waitTimeout]
+        if let deviceId, !deviceId.isEmpty { params["deviceId"] = deviceId }
+        if let mac, !mac.isEmpty { params["mac"] = mac }
+        let httpTimeout: TimeInterval = wait ? TimeInterval(waitTimeout + 20) : 20
+        let response = await callRpiCommand("lan-wake", params: params, timeout: httpTimeout, as: LanWakeResponse.self)
+        if response?.onlineAfterWait == true {
+            await refresh()
+        }
+        return response
+    }
+
+    func wakeHostViaRpi(deviceId: String, label: String, wait: Bool = true) async {
+        guard busyAction == nil else { return }
+        busyAction = "Acordando \(label) via RPi"
+        defer { busyAction = nil }
+        guard let res = await wakeLanDevice(deviceId: deviceId, wait: wait, waitTimeout: 35) else {
+            notice = Notice(text: "Raspberry Pi não respondeu ao pedido de Wake-on-LAN.", isError: true)
+            return
+        }
+        if !res.ok {
+            notice = Notice(text: "Falha no Wake-on-LAN de \(label): \(res.error ?? res.output ?? "erro desconhecido")", isError: true)
+            return
+        }
+        if res.onlineAfterWait == true {
+            let secs = res.waitedSec.map { String(format: " em %.0fs", $0) } ?? ""
+            notice = Notice(text: "\(label) acordou\(secs) (\(res.packetsSent) pacote(s) WoL).", isError: false)
+            await refresh()
+        } else if wait {
+            notice = Notice(text: "\(res.packetsSent) pacote(s) WoL enviados para \(label); ainda inicializando.", isError: false)
+            Task {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await self.refresh()
+            }
+        } else {
+            notice = Notice(text: "\(res.packetsSent) pacote(s) WoL enviados para \(label).", isError: false)
+        }
+    }
+
+    func wakeCurrentHostViaRpi() async {
+        let targetID = env.lanDeviceID ?? "homelab"
+        await wakeHostViaRpi(deviceId: targetID, label: env.name, wait: true)
+    }
+
+    func runLanDeviceAction(device: LanDevice, action: String, username: String? = nil, password: String? = nil) async -> LanDeviceActionResponse? {
+        var params: [String: Any] = ["deviceId": device.id, "action": action]
+        if let ip = device.ip, !ip.isEmpty { params["ip"] = ip }
+        if let mac = device.mac, !mac.isEmpty { params["mac"] = mac }
+        if let username, !username.isEmpty { params["username"] = username }
+        if let password, !password.isEmpty { params["password"] = password }
+        let timeout: TimeInterval = action == "wake" ? 60 : (action == "unlock-filevault" ? 45 : 30)
+        return await callRpiCommand("lan-device-action", params: params, timeout: timeout, as: LanDeviceActionResponse.self)
+    }
+
+    func saveLanDevice(id: String? = nil, name: String, ip: String?, mac: String, role: String = "unknown",
+                       wolCapable: Bool = false, managedHost: String? = nil,
+                       altIps: [String] = [], altMacs: [String] = []) async -> LanDeviceSaveResponse? {
+        var device: [String: Any] = [
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "mac": mac.trimmingCharacters(in: .whitespacesAndNewlines),
+            "role": role,
+            "wolCapable": wolCapable,
+            "altIps": altIps,
+            "altMacs": altMacs,
+        ]
+        if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            device["id"] = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let ip, !ip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            device["ip"] = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let managedHost, !managedHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            device["managedHost"] = managedHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return await callRpiCommand("lan-device-save", params: ["device": device], timeout: 20, as: LanDeviceSaveResponse.self)
+    }
+
+    func deleteLanDevice(id: String) async -> LanDeviceDeleteResponse? {
+        await callRpiCommand("lan-device-delete", params: ["deviceId": id], timeout: 20, as: LanDeviceDeleteResponse.self)
+    }
+
+    // MARK: PS4 (via Raspberry Pi bridge)
+
+    private var ps4BaseParams: [String: Any] {
+        var params: [String: Any] = ["ip": env.lanHost ?? "192.168.1.92"]
+        if let mac = env.macAddress, !mac.isEmpty { params["mac"] = mac }
+        return params
+    }
+
+    @discardableResult
+    func loadPs4Status() async -> Ps4StatusResponse? {
+        let envID = environmentID
+        let result = await callRpiCommand("ps4-status", params: ps4BaseParams, timeout: 25, as: Ps4StatusResponse.self)
+        if envID == environmentID, let result {
+            ps4Status = result
+        }
+        return result
+    }
+
+    func ps4List(path: String) async -> Ps4FsResponse? {
+        var params = ps4BaseParams
+        params["op"] = "ls"
+        params["path"] = path
+        return await callRpiCommand("ps4-fs", params: params, timeout: 25, as: Ps4FsResponse.self)
+    }
+
+    func ps4ReadFile(path: String) async -> Ps4FsResponse? {
+        var params = ps4BaseParams
+        params["op"] = "cat"
+        params["path"] = path
+        return await callRpiCommand("ps4-fs", params: params, timeout: 25, as: Ps4FsResponse.self)
+    }
+
+    func ps4WriteFile(path: String, content: String) async -> Ps4FsResponse? {
+        var params = ps4BaseParams
+        params["op"] = "write"
+        params["path"] = path
+        params["content"] = content
+        let res = await callRpiCommand("ps4-fs", params: params, timeout: 25, as: Ps4FsResponse.self)
+        if res?.ok == true && path == "/data/GoldHEN/config.ini" {
+            ps4Status?.configIni = content
+        }
+        return res
+    }
+
+    func ps4Delete(path: String) async -> Ps4FsResponse? {
+        var params = ps4BaseParams
+        params["op"] = "rm"
+        params["path"] = path
+        return await callRpiCommand("ps4-fs", params: params, timeout: 25, as: Ps4FsResponse.self)
+    }
+
+    func ps4Mkdir(path: String) async -> Ps4FsResponse? {
+        var params = ps4BaseParams
+        params["op"] = "mkdir"
+        params["path"] = path
+        return await callRpiCommand("ps4-fs", params: params, timeout: 25, as: Ps4FsResponse.self)
+    }
+
+    func ps4FetchKlog(seconds: Double = 2.5) async -> Ps4ActionResponse? {
+        var params = ps4BaseParams
+        params["action"] = "klog"
+        params["seconds"] = min(max(seconds, 0.5), 5.0)
+        return await callRpiCommand("ps4-action", params: params, timeout: max(20, seconds + 15), as: Ps4ActionResponse.self)
+    }
+
+    func ps4SendPayload(data: Data) async -> Ps4ActionResponse? {
+        var params = ps4BaseParams
+        params["action"] = "payload"
+        params["payloadBase64"] = data.base64EncodedString()
+        return await callRpiCommand("ps4-action", params: params, timeout: 40, as: Ps4ActionResponse.self)
+    }
+
+    func ps4WakeDdp() async -> Ps4ActionResponse? {
+        var params = ps4BaseParams
+        params["action"] = "wake-ddp"
+        let res = await callRpiCommand("ps4-action", params: params, timeout: 25, as: Ps4ActionResponse.self)
+        if res?.ok == true {
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                await self.refresh()
+            }
+        }
+        return res
+    }
+
+    // MARK: Smart TV (via Raspberry Pi bridge)
+
+    private var tvBaseParams: [String: Any] {
+        let deviceId = env.tvDeviceId ?? (env.tvBrand == "lg" ? "lg-tv" : "tv")
+        var params: [String: Any] = ["deviceId": deviceId]
+        if let ip = env.lanHost, !ip.isEmpty { params["ip"] = ip }
+        if let brand = env.tvBrand, !brand.isEmpty { params["brand"] = brand }
+        if let mac = env.macAddress, !mac.isEmpty { params["mac"] = mac }
+        return params
+    }
+
+    @discardableResult
+    func loadTvStatus() async -> TvStatusResponse? {
+        let envID = environmentID
+        let result = await callRpiCommand("tv-status", params: tvBaseParams, timeout: 25, as: TvStatusResponse.self)
+        if envID == environmentID, let result {
+            tvStatus = result
+            if result.paired { tvNeedsPairing = false }
+        }
+        return result
+    }
+
+    @discardableResult
+    func runTvAction(action: String, key: String? = nil, appId: String? = nil,
+                     inputId: String? = nil, message: String? = nil) async -> TvActionResponse? {
+        let envID = environmentID
+        var params = tvBaseParams
+        params["action"] = action
+        if let key, !key.isEmpty { params["key"] = key }
+        if let appId, !appId.isEmpty { params["appId"] = appId }
+        if let inputId, !inputId.isEmpty { params["inputId"] = inputId }
+        if let message, !message.isEmpty { params["message"] = message }
+        let timeout: TimeInterval = action == "pair" ? 45 : (action == "wake" ? 30 : 20)
+        let result = await callRpiCommand("tv-action", params: params, timeout: timeout, as: TvActionResponse.self)
+        if envID == environmentID, let result {
+            if result.needsPairing == true { tvNeedsPairing = true }
+            if result.paired == true {
+                tvNeedsPairing = false
+                tvStatus?.paired = true
+            }
+        }
+        return result
+    }
+
     // MARK: Ports
 
     /// Opens a host port in the browser. A port that only listens on the host's loopback gets an SSH
     /// tunnel first, so it shows up on this Mac's localhost.
     func openPort(_ port: PortInfo) async {
-        if port.exposure != "local" {
+        if env.isLocalMac || port.exposure != "local" {
             if let url = portURL(port, environment: env, tunnelPort: nil) { NSWorkspace.shared.open(url) }
             return
         }
@@ -822,11 +1291,12 @@ final class Model: ObservableObject {
         guard !path.isEmpty, !loadingFolders.contains(path) else { return }
         loadingFolders.insert(path)
         defer { loadingFolders.remove(path) }
+        let currentEnv = env
         let envID = environmentID
-        let listing: FileListing? = await hostCall(sshTargets, "ls", ["path": path, "hidden": showHidden])?.value
+        let listing: FileListing? = await callEnvironment(currentEnv, "ls", ["path": path, "hidden": showHidden])?.value
         guard envID == environmentID else { return }
         listings[path] = listing ?? FileListing(path: path, parent: path, entries: [], truncated: false,
-                                                error: "sem resposta do host")
+                                                error: currentEnv.isLocalMac ? "sem resposta local" : "sem resposta do host")
     }
 
     func toggleFolder(_ path: String) {
@@ -858,8 +1328,12 @@ final class Model: ObservableObject {
 
     var visibleFileRows: [FileRow] { fileRows(root: fileRoot, listings: listings, expanded: expandedFolders) }
 
-    /// Copies one file to ~/Downloads over SFTP and shows it in Finder.
+    /// Copies one file to ~/Downloads over SFTP and shows it in Finder (or reveals directly for this Mac).
     func download(_ row: FileRow) async {
+        if env.isLocalMac {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: row.path)])
+            return
+        }
         guard !row.entry.dir, let target = sshAlias, busyAction == nil else { return }
         busyAction = "Baixar \(row.entry.name)"
         defer { busyAction = nil }

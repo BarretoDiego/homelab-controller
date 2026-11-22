@@ -22,6 +22,13 @@ struct Endpoint: Equatable {
     var keychainLabel: String
 }
 
+enum HostPlatform: String, Codable, Equatable {
+    case linux
+    case macos
+    case ps4
+    case tv
+}
+
 /// A machine the app can monitor and connect to.
 struct HostEnvironment: Codable, Identifiable, Equatable {
     var id: String
@@ -37,13 +44,59 @@ struct HostEnvironment: Codable, Identifiable, Equatable {
     var smbURL: String?
     var lanHost: String?
     var tailscaleName: String?
+    var platform: HostPlatform? = nil
+    var isLocal: Bool? = nil
+    var macAddress: String? = nil
+    var tvBrand: String? = nil
+    var tvDeviceId: String? = nil
 
     /// The first environment keeps this id: its Keychain items were created by the helper that came
     /// before this app, under service names that do not carry an environment id.
     static let legacyID = "default"
+    static let localMacID = "this-mac"
     /// Stands in while no environment is configured; it reaches nothing.
     static let placeholder = HostEnvironment(id: "", name: "Home Lab", rdpHost: "", sshTargets: [],
                                              sessionPort: 3390, sessionFingerprint: "")
+
+    var effectivePlatform: HostPlatform { platform ?? .linux }
+    var isLocalMac: Bool { isLocal == true }
+    var isMac: Bool { effectivePlatform == .macos }
+    var isPs4: Bool { effectivePlatform == .ps4 }
+    var isTv: Bool { effectivePlatform == .tv }
+    var isSpecialDevice: Bool { isPs4 || isTv }
+    var menuSymbol: String {
+        if isPs4 { return "gamecontroller.fill" }
+        if isTv { return "tv.fill" }
+        if isMac { return "desktopcomputer" }
+        return "server.rack"
+    }
+    var isRpi: Bool {
+        let joined = (id + " " + name + " " + (tailscaleName ?? "")).lowercased()
+        return joined.contains("rpi") || joined.contains("raspberry")
+    }
+    var lanDeviceID: String? {
+        if let tvDeviceId, !tvDeviceId.isEmpty { return tvDeviceId }
+        if isPs4 { return "ps4" }
+        if isLocalMac || isMac { return "mac" }
+        if isRpi { return "rpi" }
+        if id == HostEnvironment.legacyID || id.lowercased().contains("homelab") || name.lowercased().contains("home lab") {
+            return "homelab"
+        }
+        return nil
+    }
+
+    static func localMac(name: String = "Mac mini (Este Mac)") -> HostEnvironment {
+        HostEnvironment(
+            id: localMacID,
+            name: name,
+            rdpHost: "localhost",
+            sshTargets: [],
+            sessionPort: 5900,
+            sessionFingerprint: "",
+            platform: .macos,
+            isLocal: true
+        )
+    }
 
     var targets: [Target] { loginPort != nil && loginFingerprint != nil ? [.session, .login] : [.session] }
 
@@ -464,6 +517,23 @@ struct AdminAction: Identifiable, Equatable {
         AdminAction(id: "poweroff", title: "Desligar o host", argv: ["systemctl", "poweroff"],
                     confirm: "Desligar o host agora? Ele só volta se alguém ligar fisicamente."),
     ]
+
+    static let macPresets: [AdminAction] = [
+        AdminAction(id: "flush-dns", title: "Limpar cache DNS",
+                    argv: ["sh", "-c", "dscacheutil -flushcache && killall -HUP mDNSResponder"]),
+        AdminAction(id: "purge-ram", title: "Purgar cache de RAM",
+                    argv: ["purge"]),
+        AdminAction(id: "restart-vnc", title: "Reiniciar Compartilhamento de Tela",
+                    argv: ["launchctl", "kickstart", "-k", "system/com.apple.screensharing"]),
+        AdminAction(id: "macos-updates", title: "Verificar atualizações macOS",
+                    argv: ["softwareupdate", "-l"], timeout: 180),
+        AdminAction(id: "reboot", title: "Reiniciar o Mac",
+                    argv: ["shutdown", "-r", "now"],
+                    confirm: "Reiniciar este Mac agora? Aplicativos abertos serão encerrados."),
+        AdminAction(id: "poweroff", title: "Desligar o Mac",
+                    argv: ["shutdown", "-h", "now"],
+                    confirm: "Desligar este Mac agora? Ele só volta se ligado fisicamente."),
+    ]
 }
 
 // MARK: - Services, containers, processes
@@ -487,7 +557,11 @@ struct UnitInfo: Codable, Equatable, Identifiable {
     /// Path of the unit file on the host, when it has one.
     var file: String?
     var id: String { scope + ":" + name }
-    var shortName: String { name.hasSuffix(".service") ? String(name.dropLast(8)) : name }
+    var shortName: String {
+        if name.hasSuffix(".service") { return String(name.dropLast(8)) }
+        if name.hasSuffix(".plist") { return String(name.dropLast(6)) }
+        return name
+    }
     var isRunning: Bool { active == "active" || active == "activating" }
     /// `enable`/`disable` only make sense for units with an install section.
     var canToggleBoot: Bool { enabled == "enabled" || enabled == "disabled" }
@@ -539,11 +613,16 @@ func filterUnits(_ units: [UnitInfo], filter: UnitFilter, search: String) -> [Un
     }
 }
 
-/// Unit names go to systemctl on the host; the host checks them again.
+/// Unit names go to systemctl or launchctl on the host; the host checks them again.
 func validUnitName(_ name: String) -> Bool {
-    guard name.hasSuffix(".service") || name.hasSuffix(".timer"), name.count < 200, !name.hasPrefix("-") else { return false }
+    guard !name.isEmpty, name.count < 200, !name.hasPrefix("-"),
+          !name.hasPrefix("."), !name.hasSuffix("."), !name.contains("..") else { return false }
     let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@_.:-")
-    return name.allSatisfy { allowed.contains($0) }
+    guard name.allSatisfy({ allowed.contains($0) }) else { return false }
+    if name.hasSuffix(".service") || name.hasSuffix(".timer") || name.hasSuffix(".plist") { return true }
+    let blockedSuffixes = [".socket", ".target", ".mount", ".automount", ".swap", ".path", ".slice", ".scope", ".device"]
+    guard !blockedSuffixes.contains(where: { name.hasSuffix($0) }) else { return false }
+    return name.contains(".")
 }
 
 struct ContainerInfo: Codable, Equatable, Identifiable {
@@ -726,10 +805,13 @@ func exposureTitle(_ exposure: String) -> String {
 }
 
 /// Where a browser on this Mac reaches a host port. Loopback-only ports need an SSH tunnel first:
-/// pass the local end of that tunnel, or get nil.
+/// pass the local end of that tunnel, or get nil. Local Mac ports open directly on localhost.
 func portURL(_ port: PortInfo, environment: HostEnvironment, tunnelPort: Int?) -> URL? {
     guard port.proto == "tcp" else { return nil }
     let scheme = [443, 8443, 9443].contains(port.port) ? "https" : "http"
+    if environment.isLocalMac {
+        return URL(string: "\(scheme)://localhost:\(port.port)")
+    }
     switch port.exposure {
     case "local": return tunnelPort.flatMap { URL(string: "\(scheme)://localhost:\($0)") }
     case "tailnet": return URL(string: "\(scheme)://\(environment.rdpHost):\(port.port)")
@@ -810,6 +892,382 @@ func validHostname(_ text: String) -> Bool {
     guard parts.count >= 2, text.count <= 253, (parts.last?.count ?? 0) >= 2 else { return false }
     return parts.allSatisfy { part in
         !part.isEmpty && part.count <= 63 && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+}
+
+// MARK: - LAN Devices & Wake-on-LAN (via Raspberry Pi bridge)
+
+struct LanDevice: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var hostname: String
+    var ip: String?
+    var altIps: [String]
+    var mac: String?
+    var altMacs: [String]
+    var vendor: String
+    var role: String
+    var online: Bool
+    var pingMs: Double?
+    var sshOpen: Bool
+    var agentOpen: Bool
+    var filevaultLocked: Bool
+    var tailscaleIp: String?
+    var tailscaleName: String?
+    var tailscaleOnline: Bool
+    var wolCapable: Bool
+    var managedHost: String?
+    var capabilities: [String]
+    var known: Bool
+    var lastSeen: String?
+
+    init(
+        id: String,
+        name: String,
+        hostname: String = "",
+        ip: String? = nil,
+        altIps: [String] = [],
+        mac: String? = nil,
+        altMacs: [String] = [],
+        vendor: String = "",
+        role: String = "unknown",
+        online: Bool = false,
+        pingMs: Double? = nil,
+        sshOpen: Bool = false,
+        agentOpen: Bool = false,
+        filevaultLocked: Bool = false,
+        tailscaleIp: String? = nil,
+        tailscaleName: String? = nil,
+        tailscaleOnline: Bool = false,
+        wolCapable: Bool = false,
+        managedHost: String? = nil,
+        capabilities: [String] = [],
+        known: Bool = false,
+        lastSeen: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.hostname = hostname
+        self.ip = ip
+        self.altIps = altIps
+        self.mac = mac
+        self.altMacs = altMacs
+        self.vendor = vendor
+        self.role = role
+        self.online = online
+        self.pingMs = pingMs
+        self.sshOpen = sshOpen
+        self.agentOpen = agentOpen
+        self.filevaultLocked = filevaultLocked
+        self.tailscaleIp = tailscaleIp
+        self.tailscaleName = tailscaleName
+        self.tailscaleOnline = tailscaleOnline
+        self.wolCapable = wolCapable
+        self.managedHost = managedHost
+        self.capabilities = capabilities
+        self.known = known
+        self.lastSeen = lastSeen
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, hostname, ip, altIps, mac, altMacs, vendor, role, online, pingMs
+        case sshOpen, agentOpen, filevaultLocked, tailscaleIp, tailscaleName, tailscaleOnline
+        case wolCapable, managedHost, capabilities, known, lastSeen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = try c.decodeIfPresent(String.self, forKey: .id)
+        let decodedMac = try c.decodeIfPresent(String.self, forKey: .mac)
+        let decodedIP = try c.decodeIfPresent(String.self, forKey: .ip)
+        let fallbackID = decodedID ?? decodedMac ?? decodedIP ?? UUID().uuidString
+        id = fallbackID
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? fallbackID
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        ip = decodedIP
+        altIps = try c.decodeIfPresent([String].self, forKey: .altIps) ?? []
+        mac = decodedMac
+        altMacs = try c.decodeIfPresent([String].self, forKey: .altMacs) ?? []
+        vendor = try c.decodeIfPresent(String.self, forKey: .vendor) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "unknown"
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        pingMs = try c.decodeIfPresent(Double.self, forKey: .pingMs)
+        sshOpen = try c.decodeIfPresent(Bool.self, forKey: .sshOpen) ?? false
+        agentOpen = try c.decodeIfPresent(Bool.self, forKey: .agentOpen) ?? false
+        filevaultLocked = try c.decodeIfPresent(Bool.self, forKey: .filevaultLocked) ?? false
+        tailscaleIp = try c.decodeIfPresent(String.self, forKey: .tailscaleIp)
+        tailscaleName = try c.decodeIfPresent(String.self, forKey: .tailscaleName)
+        tailscaleOnline = try c.decodeIfPresent(Bool.self, forKey: .tailscaleOnline) ?? false
+        wolCapable = try c.decodeIfPresent(Bool.self, forKey: .wolCapable) ?? false
+        managedHost = try c.decodeIfPresent(String.self, forKey: .managedHost)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        known = try c.decodeIfPresent(Bool.self, forKey: .known) ?? false
+        if let str = try? c.decodeIfPresent(String.self, forKey: .lastSeen) {
+            lastSeen = str
+        } else if let num = try? c.decodeIfPresent(Double.self, forKey: .lastSeen) {
+            lastSeen = String(Int(num))
+        } else {
+            lastSeen = nil
+        }
+    }
+
+    var isManaged: Bool {
+        guard let host = managedHost else { return false }
+        return !host.isEmpty
+    }
+
+    var hasMac: Bool {
+        !(mac?.trimmingCharacters(in: .whitespaces).isEmpty ?? true) || !altMacs.isEmpty
+    }
+
+    var canWake: Bool {
+        wolCapable || capabilities.contains("wake") || hasMac
+    }
+
+    var canSuspend: Bool {
+        capabilities.contains("suspend") || managedHost == "homelab" || managedHost == "mac"
+    }
+
+    var canReboot: Bool {
+        capabilities.contains("reboot") || isManaged
+    }
+
+    var canPoweroff: Bool {
+        capabilities.contains("poweroff") || isManaged
+    }
+
+    var canUnlockFileVault: Bool {
+        capabilities.contains("unlock-filevault") || managedHost == "mac" || id == "mac" || filevaultLocked
+    }
+
+    var roleTitle: String {
+        switch role.lowercased() {
+        case "gateway", "router": return "Roteador"
+        case "ap": return "Access Point"
+        case "server": return "Servidor"
+        case "workstation": return "Estação"
+        case "bridge": return "Bridge RPi"
+        case "mobile", "phone": return "Celular"
+        case "tv": return "TV"
+        case "iot": return "IoT"
+        case "nas": return "NAS"
+        case "unknown", "": return "Dispositivo"
+        default: return role
+        }
+    }
+
+    var roleIcon: String {
+        switch role.lowercased() {
+        case "gateway", "router": return "wifi.router.fill"
+        case "ap": return "wifi"
+        case "server": return "server.rack"
+        case "workstation": return "desktopcomputer"
+        case "bridge": return "cpu.fill"
+        case "mobile", "phone": return "iphone"
+        case "tv": return "tv.fill"
+        case "iot": return "sensor.tag.radiowaves.forward.fill"
+        case "nas": return "externaldrive.connected.to.line.below.fill"
+        default: return "network"
+        }
+    }
+}
+
+struct LanDevicesResponse: Codable, Equatable {
+    var ok: Bool
+    var subnet: String?
+    var broadcast: String?
+    var interface: String?
+    var scannedAt: String?
+    var devices: [LanDevice]
+    var error: String?
+
+    init(ok: Bool = true, subnet: String? = nil, broadcast: String? = nil, interface: String? = nil,
+         scannedAt: String? = nil, devices: [LanDevice] = [], error: String? = nil) {
+        self.ok = ok; self.subnet = subnet; self.broadcast = broadcast; self.interface = interface
+        self.scannedAt = scannedAt; self.devices = devices; self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, subnet, broadcast, interface, scannedAt, devices, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        subnet = try c.decodeIfPresent(String.self, forKey: .subnet)
+        broadcast = try c.decodeIfPresent(String.self, forKey: .broadcast)
+        interface = try c.decodeIfPresent(String.self, forKey: .interface)
+        if let str = try? c.decodeIfPresent(String.self, forKey: .scannedAt) {
+            scannedAt = str
+        } else if let num = try? c.decodeIfPresent(Double.self, forKey: .scannedAt) {
+            scannedAt = String(Int(num))
+        } else {
+            scannedAt = nil
+        }
+        devices = try c.decodeIfPresent([LanDevice].self, forKey: .devices) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct LanWakeResponse: Codable, Equatable {
+    var ok: Bool
+    var deviceId: String?
+    var macs: [String]
+    var broadcast: String?
+    var packetsSent: Int
+    var onlineAfterWait: Bool?
+    var waitedSec: Double?
+    var output: String?
+    var error: String?
+
+    init(ok: Bool, deviceId: String? = nil, macs: [String] = [], broadcast: String? = nil,
+         packetsSent: Int = 0, onlineAfterWait: Bool? = nil, waitedSec: Double? = nil,
+         output: String? = nil, error: String? = nil) {
+        self.ok = ok; self.deviceId = deviceId; self.macs = macs; self.broadcast = broadcast
+        self.packetsSent = packetsSent; self.onlineAfterWait = onlineAfterWait
+        self.waitedSec = waitedSec; self.output = output; self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, deviceId, macs, broadcast, packetsSent, onlineAfterWait, waitedSec, output, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        macs = try c.decodeIfPresent([String].self, forKey: .macs) ?? []
+        broadcast = try c.decodeIfPresent(String.self, forKey: .broadcast)
+        packetsSent = try c.decodeIfPresent(Int.self, forKey: .packetsSent) ?? 0
+        onlineAfterWait = try c.decodeIfPresent(Bool.self, forKey: .onlineAfterWait)
+        waitedSec = try c.decodeIfPresent(Double.self, forKey: .waitedSec)
+        output = try c.decodeIfPresent(String.self, forKey: .output)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct LanDeviceSaveResponse: Codable, Equatable {
+    var ok: Bool
+    var device: LanDevice?
+    var devices: [LanDevice]
+    var error: String?
+
+    enum CodingKeys: String, CodingKey { case ok, device, devices, error }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        device = try c.decodeIfPresent(LanDevice.self, forKey: .device)
+        devices = try c.decodeIfPresent([LanDevice].self, forKey: .devices) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct LanDeviceDeleteResponse: Codable, Equatable {
+    var ok: Bool
+    var deleted: Bool
+    var deviceId: String?
+    var devices: [LanDevice]
+    var error: String?
+
+    enum CodingKeys: String, CodingKey { case ok, deleted, deviceId, devices, error }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        devices = try c.decodeIfPresent([LanDevice].self, forKey: .devices) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct LanDeviceActionResponse: Codable, Equatable {
+    var ok: Bool
+    var action: String?
+    var deviceId: String?
+    var ip: String?
+    var online: Bool?
+    var pingMs: Double?
+    var sshOpen: Bool?
+    var agentOpen: Bool?
+    var filevaultLocked: Bool?
+    var ports: [String: Bool]?
+    var openPorts: [Int]?
+    var method: String?
+    var target: String?
+    var auth: Bool?
+    var unlocked: Bool?
+    var username: String?
+    var packetsSent: Int?
+    var onlineAfterWait: Bool?
+    var waitedSec: Double?
+    var output: String?
+    var error: String?
+    var agentError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, action, deviceId, ip, online, pingMs, sshOpen, agentOpen, filevaultLocked
+        case ports, openPorts, method, target, auth, unlocked, username
+        case packetsSent, onlineAfterWait, waitedSec, output, error, agentError
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        action = try c.decodeIfPresent(String.self, forKey: .action)
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        ip = try c.decodeIfPresent(String.self, forKey: .ip)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        pingMs = try c.decodeIfPresent(Double.self, forKey: .pingMs)
+        sshOpen = try c.decodeIfPresent(Bool.self, forKey: .sshOpen)
+        agentOpen = try c.decodeIfPresent(Bool.self, forKey: .agentOpen)
+        filevaultLocked = try c.decodeIfPresent(Bool.self, forKey: .filevaultLocked)
+        ports = try c.decodeIfPresent([String: Bool].self, forKey: .ports)
+        openPorts = try c.decodeIfPresent([Int].self, forKey: .openPorts)
+        method = try c.decodeIfPresent(String.self, forKey: .method)
+        target = try c.decodeIfPresent(String.self, forKey: .target)
+        auth = try c.decodeIfPresent(Bool.self, forKey: .auth)
+        unlocked = try c.decodeIfPresent(Bool.self, forKey: .unlocked)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        packetsSent = try c.decodeIfPresent(Int.self, forKey: .packetsSent)
+        onlineAfterWait = try c.decodeIfPresent(Bool.self, forKey: .onlineAfterWait)
+        waitedSec = try c.decodeIfPresent(Double.self, forKey: .waitedSec)
+        output = try c.decodeIfPresent(String.self, forKey: .output)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        agentError = try c.decodeIfPresent(String.self, forKey: .agentError)
+    }
+}
+
+enum LanDeviceFilter: String, CaseIterable, Identifiable {
+    case all, online, offline, managed
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "Todos"
+        case .online: return "Online"
+        case .offline: return "Offline"
+        case .managed: return "Gerenciados"
+        }
+    }
+}
+
+func filterLanDevices(_ devices: [LanDevice], filter: LanDeviceFilter, search: String) -> [LanDevice] {
+    let needle = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return devices.filter { dev in
+        switch filter {
+        case .all: break
+        case .online: guard dev.online else { return false }
+        case .offline: guard !dev.online else { return false }
+        case .managed: guard dev.isManaged else { return false }
+        }
+        guard !needle.isEmpty else { return true }
+        let fields: [String] = [
+            dev.id, dev.name, dev.hostname, dev.ip ?? "", dev.mac ?? "",
+            dev.vendor, dev.role, dev.roleTitle, dev.tailscaleIp ?? "",
+            dev.tailscaleName ?? "", dev.managedHost ?? "",
+        ] + dev.altIps + dev.altMacs
+        return fields.contains { $0.lowercased().contains(needle) }
     }
 }
 
@@ -966,6 +1424,167 @@ func makeEnvironment(name: String, sshTarget: String, detect: DetectInfo, rdp: R
         tailscaleName: detect.tailscaleName?.split(separator: ".").first.map(String.init))
 }
 
+// MARK: - Maintenance & Packages
+
+struct PackageItem: Codable, Equatable, Identifiable {
+    var name: String
+    var version: String
+    var latest: String?
+    var outdated: Bool
+    var kind: String?
+    var manager: String
+    var description: String?
+    var id: String { "\(manager):\(kind ?? ""):\(name)" }
+}
+
+struct PackageManagerInfo: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var icon: String
+    var version: String?
+    var installedCount: Int
+    var outdatedCount: Int
+    var canInstall: Bool?
+    var canCleanup: Bool?
+    var items: [PackageItem]
+}
+
+struct PackageReport: Codable, Equatable {
+    var managers: [PackageManagerInfo]
+    var totalInstalled: Int { managers.reduce(0) { $0 + $1.installedCount } }
+    var totalOutdated: Int { managers.reduce(0) { $0 + $1.outdatedCount } }
+}
+
+func filterPackages(_ items: [PackageItem], outdatedOnly: Bool, search: String) -> [PackageItem] {
+    let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
+    return items.filter { item in
+        if outdatedOnly && !item.outdated { return false }
+        guard !needle.isEmpty else { return true }
+        return item.name.lowercased().contains(needle)
+            || (item.description?.lowercased().contains(needle) ?? false)
+            || (item.kind?.lowercased().contains(needle) ?? false)
+            || item.version.lowercased().contains(needle)
+    }
+}
+
+/// Package names sent to brew, mise, npm or apt. Rejects flags and shell metacharacters.
+func validPackageName(_ name: String) -> Bool {
+    let trimmed = name.trimmingCharacters(in: .whitespaces)
+    guard !trimmed.isEmpty, trimmed.count < 160, !trimmed.hasPrefix("-") else { return false }
+    let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+@/:=")
+    return trimmed.allSatisfy { allowed.contains($0) } && !trimmed.contains("..")
+}
+
+struct CleanupCategory: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var subtitle: String
+    var icon: String
+    var sizeMB: Double
+    var itemCount: Int?
+    var safe: Bool
+    var path: String?
+    var detail: String?
+}
+
+struct MaintenanceTask: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var subtitle: String
+    var icon: String
+    var needsSudo: Bool?
+}
+
+struct HeavyFolder: Codable, Equatable, Identifiable {
+    var name: String
+    var path: String
+    var sizeMB: Double
+    var id: String { path }
+}
+
+struct CleanupScan: Codable, Equatable {
+    var totalReclaimableMB: Double
+    var scannedAt: Double?
+    var categories: [CleanupCategory]
+    var maintenance: [MaintenanceTask]
+    var topFolders: [HeavyFolder]?
+}
+
+struct CleanupResult: Codable, Equatable {
+    var ok: Bool
+    var auth: Bool
+    var freedMB: Double?
+    var output: String?
+}
+
+// MARK: - AI Agents
+
+struct AIAgentInfo: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var kind: String
+    var installed: Bool
+    var version: String?
+    var path: String?
+    var manager: String?
+    var running: Bool?
+    var canRunPrompt: Bool?
+    var canUpdate: Bool?
+    var canInstall: Bool?
+    var canLaunch: Bool?
+    var installHint: String?
+    var updateHint: String?
+    var icon: String?
+    var accent: String?
+}
+
+struct AIAgentReport: Codable, Equatable {
+    var agents: [AIAgentInfo]
+    var defaultCwd: String?
+}
+
+struct AIAgentActionResult: Codable, Equatable {
+    var ok: Bool
+    var output: String?
+    var version: String?
+    var durationMs: Int?
+    var error: String?
+}
+
+struct AgentChatEntry: Identifiable, Equatable {
+    var id: UUID = UUID()
+    var agentID: String = ""
+    var agentName: String
+    var prompt: String
+    var response: String
+    var ok: Bool
+    var durationMs: Int?
+    var timestamp: Date = Date()
+}
+
+func filterAIAgents(_ agents: [AIAgentInfo], installedOnly: Bool, search: String = "") -> [AIAgentInfo] {
+    let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
+    return agents.filter { agent in
+        if installedOnly && !agent.installed { return false }
+        guard !needle.isEmpty else { return true }
+        return agent.name.lowercased().contains(needle)
+            || agent.id.lowercased().contains(needle)
+            || agent.kind.lowercased().contains(needle)
+            || (agent.manager?.lowercased().contains(needle) ?? false)
+            || (agent.version?.lowercased().contains(needle) ?? false)
+    }
+}
+
+func formatDurationMs(_ ms: Int) -> String {
+    if ms < 1000 { return "\(max(0, ms)) ms" }
+    let tenths = (ms + 50) / 100
+    if tenths < 600 { return "\(tenths / 10).\(tenths % 10)s" }
+    let seconds = ms / 1000
+    let mins = seconds / 60
+    let rem = seconds % 60
+    return "\(mins)m \(rem)s"
+}
+
 // MARK: - Formatting
 
 struct TailscaleLink: Equatable {
@@ -996,4 +1615,380 @@ func formatUptime(_ seconds: Int) -> String {
     if days > 0 { return "\(days)d \(hours)h" }
     if hours > 0 { return "\(hours)h \(minutes)min" }
     return "\(minutes)min"
+}
+
+// MARK: - PS4 & Smart TV
+
+struct Ps4Ports: Codable, Equatable {
+    var ftp: Bool
+    var binLoader: Bool
+    var klog: Bool
+    var remotePlay: Bool
+
+    init(ftp: Bool = false, binLoader: Bool = false, klog: Bool = false, remotePlay: Bool = false) {
+        self.ftp = ftp
+        self.binLoader = binLoader
+        self.klog = klog
+        self.remotePlay = remotePlay
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ftp = try c.decodeIfPresent(Bool.self, forKey: .ftp) ?? false
+        binLoader = try c.decodeIfPresent(Bool.self, forKey: .binLoader) ?? false
+        klog = try c.decodeIfPresent(Bool.self, forKey: .klog) ?? false
+        remotePlay = try c.decodeIfPresent(Bool.self, forKey: .remotePlay) ?? false
+    }
+}
+
+struct Ps4StatusResponse: Codable, Equatable {
+    var ok: Bool
+    var ip: String?
+    var mac: String?
+    var online: Bool
+    var state: String
+    var pingMs: Double?
+    var hostName: String?
+    var hostId: String?
+    var firmware: String?
+    var runningApp: String?
+    var ports: Ps4Ports
+    var webdavUrl: String?
+    var plugins: [String]
+    var apps: [String]
+    var appsCount: Int
+    var configIni: String?
+    var error: String?
+
+    var stateTitle: String {
+        switch state.lowercased() {
+        case "awake": return "Acordado"
+        case "standby": return "Repouso"
+        default: return online ? "Acordado" : "Offline"
+        }
+    }
+
+    var isStandby: Bool { state.lowercased() == "standby" }
+    var isAwake: Bool { state.lowercased() == "awake" || (online && !isStandby) }
+
+    init(ok: Bool = false, ip: String? = nil, mac: String? = nil, online: Bool = false,
+         state: String = "offline", pingMs: Double? = nil, hostName: String? = nil,
+         hostId: String? = nil, firmware: String? = nil, runningApp: String? = nil,
+         ports: Ps4Ports = Ps4Ports(), webdavUrl: String? = nil, plugins: [String] = [],
+         apps: [String] = [], appsCount: Int? = nil, configIni: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.ip = ip
+        self.mac = mac
+        self.online = online
+        self.state = state
+        self.pingMs = pingMs
+        self.hostName = hostName
+        self.hostId = hostId
+        self.firmware = firmware
+        self.runningApp = runningApp
+        self.ports = ports
+        self.webdavUrl = webdavUrl
+        self.plugins = plugins
+        self.apps = apps
+        self.appsCount = appsCount ?? apps.count
+        self.configIni = configIni
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        ip = try c.decodeIfPresent(String.self, forKey: .ip)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? (online ? "awake" : "offline")
+        pingMs = try c.decodeIfPresent(Double.self, forKey: .pingMs)
+        hostName = try c.decodeIfPresent(String.self, forKey: .hostName)
+        hostId = try c.decodeIfPresent(String.self, forKey: .hostId)
+        firmware = try c.decodeIfPresent(String.self, forKey: .firmware)
+        runningApp = try c.decodeIfPresent(String.self, forKey: .runningApp)
+        ports = try c.decodeIfPresent(Ps4Ports.self, forKey: .ports) ?? Ps4Ports()
+        webdavUrl = try c.decodeIfPresent(String.self, forKey: .webdavUrl)
+        plugins = try c.decodeIfPresent([String].self, forKey: .plugins) ?? []
+        apps = try c.decodeIfPresent([String].self, forKey: .apps) ?? []
+        appsCount = try c.decodeIfPresent(Int.self, forKey: .appsCount) ?? apps.count
+        configIni = try c.decodeIfPresent(String.self, forKey: .configIni)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct Ps4FsEntry: Codable, Equatable, Identifiable {
+    var name: String
+    var path: String
+    var isDir: Bool
+    var size: Int
+    var modified: String?
+    var id: String { path }
+
+    init(name: String, path: String, isDir: Bool = false, size: Int = 0, modified: String? = nil) {
+        self.name = name
+        self.path = path
+        self.isDir = isDir
+        self.size = size
+        self.modified = modified
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? name
+        isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+        size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+        if let str = try? c.decodeIfPresent(String.self, forKey: .modified) {
+            modified = str
+        } else if let ts = try? c.decodeIfPresent(Int.self, forKey: .modified) {
+            modified = String(ts)
+        } else {
+            modified = nil
+        }
+    }
+}
+
+struct Ps4FsResponse: Codable, Equatable {
+    var ok: Bool
+    var path: String
+    var parent: String?
+    var entries: [Ps4FsEntry]
+    var content: String?
+    var size: Int?
+    var truncated: Bool
+    var message: String?
+    var error: String?
+
+    init(ok: Bool = false, path: String = "/", parent: String? = nil, entries: [Ps4FsEntry] = [],
+         content: String? = nil, size: Int? = nil, truncated: Bool = false,
+         message: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.path = path
+        self.parent = parent
+        self.entries = entries
+        self.content = content
+        self.size = size
+        self.truncated = truncated
+        self.message = message
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? "/"
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        entries = try c.decodeIfPresent([Ps4FsEntry].self, forKey: .entries) ?? []
+        content = try c.decodeIfPresent(String.self, forKey: .content)
+        size = try c.decodeIfPresent(Int.self, forKey: .size)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct Ps4ActionResponse: Codable, Equatable {
+    var ok: Bool
+    var action: String?
+    var output: String?
+    var message: String?
+    var error: String?
+
+    init(ok: Bool = false, action: String? = nil, output: String? = nil, message: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.action = action
+        self.output = output
+        self.message = message
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        action = try c.decodeIfPresent(String.self, forKey: .action)
+        output = try c.decodeIfPresent(String.self, forKey: .output)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct TvAppShortcut: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var icon: String?
+
+    init(id: String, name: String, icon: String? = nil) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+    }
+
+    static let defaults: [TvAppShortcut] = [
+        TvAppShortcut(id: "youtube", name: "YouTube", icon: "youtube"),
+        TvAppShortcut(id: "netflix", name: "Netflix", icon: "netflix"),
+        TvAppShortcut(id: "prime", name: "Prime Video", icon: "prime"),
+        TvAppShortcut(id: "disney", name: "Disney+", icon: "disney"),
+        TvAppShortcut(id: "spotify", name: "Spotify", icon: "spotify"),
+        TvAppShortcut(id: "globoplay", name: "Globoplay", icon: "globoplay"),
+        TvAppShortcut(id: "twitch", name: "Twitch", icon: "twitch"),
+        TvAppShortcut(id: "browser", name: "Navegador", icon: "globe"),
+    ]
+}
+
+struct TvInputShortcut: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+    }
+
+    static let defaults: [TvInputShortcut] = [
+        TvInputShortcut(id: "HDMI_1", name: "HDMI 1"),
+        TvInputShortcut(id: "HDMI_2", name: "HDMI 2"),
+        TvInputShortcut(id: "HDMI_3", name: "HDMI 3"),
+    ]
+}
+
+struct TvStatusResponse: Codable, Equatable {
+    var ok: Bool
+    var id: String?
+    var ip: String?
+    var mac: String?
+    var brand: String?
+    var name: String?
+    var model: String?
+    var os: String?
+    var online: Bool
+    var powerState: String?
+    var paired: Bool
+    var pingMs: Double?
+    var volume: Int?
+    var muted: Bool?
+    var currentApp: String?
+    var ports: [Int]
+    var apps: [TvAppShortcut]
+    var inputs: [TvInputShortcut]
+    var resolution: String?
+    var wifiMac: String?
+    var tokenAuthSupport: Bool?
+    var error: String?
+
+    var normalizedPower: String {
+        let p = (powerState ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !p.isEmpty { return p }
+        return online ? "on" : "offline"
+    }
+
+    var powerTitle: String {
+        switch normalizedPower {
+        case "on", "active": return "Ligada"
+        case "standby": return "Standby"
+        default: return online ? "Online" : "Offline"
+        }
+    }
+
+    var isStandby: Bool { normalizedPower == "standby" }
+
+    init(ok: Bool = false, id: String? = nil, ip: String? = nil, mac: String? = nil, brand: String? = nil,
+         name: String? = nil, model: String? = nil, os: String? = nil, online: Bool = false,
+         powerState: String? = nil, paired: Bool = false, pingMs: Double? = nil, volume: Int? = nil,
+         muted: Bool? = nil, currentApp: String? = nil, ports: [Int] = [], apps: [TvAppShortcut] = [],
+         inputs: [TvInputShortcut] = [], resolution: String? = nil, wifiMac: String? = nil,
+         tokenAuthSupport: Bool? = nil, error: String? = nil) {
+        self.ok = ok
+        self.id = id
+        self.ip = ip
+        self.mac = mac
+        self.brand = brand
+        self.name = name
+        self.model = model
+        self.os = os
+        self.online = online
+        self.powerState = powerState
+        self.paired = paired
+        self.pingMs = pingMs
+        self.volume = volume
+        self.muted = muted
+        self.currentApp = currentApp
+        self.ports = ports
+        self.apps = apps
+        self.inputs = inputs
+        self.resolution = resolution
+        self.wifiMac = wifiMac
+        self.tokenAuthSupport = tokenAuthSupport
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        ip = try c.decodeIfPresent(String.self, forKey: .ip)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        brand = try c.decodeIfPresent(String.self, forKey: .brand)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        os = try c.decodeIfPresent(String.self, forKey: .os)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        powerState = try c.decodeIfPresent(String.self, forKey: .powerState)
+        paired = try c.decodeIfPresent(Bool.self, forKey: .paired) ?? false
+        pingMs = try c.decodeIfPresent(Double.self, forKey: .pingMs)
+        if let v = try? c.decodeIfPresent(Int.self, forKey: .volume) {
+            volume = v
+        } else if let d = try? c.decodeIfPresent(Double.self, forKey: .volume) {
+            volume = Int(d.rounded())
+        } else {
+            volume = nil
+        }
+        muted = try c.decodeIfPresent(Bool.self, forKey: .muted)
+        currentApp = try c.decodeIfPresent(String.self, forKey: .currentApp)
+        ports = try c.decodeIfPresent([Int].self, forKey: .ports) ?? []
+        apps = try c.decodeIfPresent([TvAppShortcut].self, forKey: .apps) ?? []
+        inputs = try c.decodeIfPresent([TvInputShortcut].self, forKey: .inputs) ?? []
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution)
+        wifiMac = try c.decodeIfPresent(String.self, forKey: .wifiMac)
+        tokenAuthSupport = try c.decodeIfPresent(Bool.self, forKey: .tokenAuthSupport)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+struct TvActionResponse: Codable, Equatable {
+    var ok: Bool
+    var paired: Bool?
+    var needsPairing: Bool?
+    var message: String?
+    var error: String?
+
+    init(ok: Bool = false, paired: Bool? = nil, needsPairing: Bool? = nil, message: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.paired = paired
+        self.needsPairing = needsPairing
+        self.message = message
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        paired = try c.decodeIfPresent(Bool.self, forKey: .paired)
+        needsPairing = try c.decodeIfPresent(Bool.self, forKey: .needsPairing)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
 }

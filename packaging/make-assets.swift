@@ -34,22 +34,40 @@ func write(_ image: CGImage, _ url: URL, dpi: CGFloat = 72) {
     try! rep.representation(using: .png, properties: [:])!.write(to: url)
 }
 
-// --- App icon: find the lit tile on the dark canvas, cut it out, place it on Apple's icon grid.
+// --- App icon: place the clean full-bleed square artwork on Apple's macOS squircle icon grid.
 let icon = load("app-icon.png")
-let (ip, iw, ih) = pixels(icon)
-func lit(_ x: Int, _ y: Int) -> Bool { ip[(y * iw + x) * 4 + 2] > 110 }   // blue channel: tile vs. near-black
-let midY = ih / 2, midX = iw / 2
-let left = (0..<iw).first { lit($0, midY) }!, right = (0..<iw).last { lit($0, midY) }!
-let top = (0..<ih).first { lit(midX, $0) }!, bottom = (0..<ih).last { lit(midX, $0) }!
-let inset = 5   // stay inside the glow that bleeds past the tile edge
-let tile = CGRect(x: left + inset, y: top + inset, width: right - left - 2 * inset, height: bottom - top - 2 * inset)
-print("icon tile:", tile)
-let cropped = icon.cropping(to: tile)!
+let sideMin = min(icon.width, icon.height)
+let cropRect = CGRect(x: (icon.width - sideMin) / 2, y: (icon.height - sideMin) / 2, width: sideMin, height: sideMin)
+let cropped = icon.cropping(to: cropRect) ?? icon
+print("icon crop:", cropRect)
 let master = render(1024, 1024) { context in
     let box = CGRect(x: 100, y: 100, width: 824, height: 824)
-    context.addPath(CGPath(roundedRect: box, cornerWidth: 824 * 0.2237, cornerHeight: 824 * 0.2237, transform: nil))
+    let radius = 824 * 0.2237
+    let squircle = CGPath(roundedRect: box, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    // Soft ambient macOS icon shadow under the tile.
+    context.saveGState()
+    context.setShadow(offset: CGSize(width: 0, height: -18), blur: 32, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.42))
+    context.addPath(squircle)
+    context.setFillColor(CGColor(red: 0.03, green: 0.05, blue: 0.14, alpha: 1))
+    context.fillPath()
+    context.restoreGState()
+
+    // Artwork clipped cleanly to the macOS squircle.
+    context.saveGState()
+    context.addPath(squircle)
     context.clip()
     context.draw(cropped, in: box)
+    context.restoreGState()
+
+    // Subtle crisp inner highlight rim so the dark tile separates cleanly on dark Dock/desktop backgrounds.
+    context.saveGState()
+    context.addPath(squircle)
+    context.clip()
+    context.addPath(CGPath(roundedRect: box.insetBy(dx: 1.5, dy: 1.5), cornerWidth: radius - 1.5, cornerHeight: radius - 1.5, transform: nil))
+    context.setStrokeColor(CGColor(red: 0.55, green: 0.78, blue: 1.0, alpha: 0.24))
+    context.setLineWidth(3)
+    context.strokePath()
+    context.restoreGState()
 }
 let iconset = out.appendingPathComponent("AppIcon.iconset")
 try? FileManager.default.removeItem(at: iconset)

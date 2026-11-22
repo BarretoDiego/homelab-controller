@@ -6,7 +6,7 @@ import SwiftUI
 // outside the panel; the section's 3D object leans out of the top-right corner.
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case dashboard, connect, files, security, services, network, setup
+    case dashboard, connect, files, security, services, network, memory, hardware, maintenance, setup
     var id: String { rawValue }
 
     var title: String {
@@ -17,6 +17,9 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .security: return "Segurança"
         case .services: return "Serviços"
         case .network: return "Rede"
+        case .memory: return "Memória"
+        case .hardware: return "Hardware"
+        case .maintenance: return "Manutenção"
         case .setup: return "Novo ambiente"
         }
     }
@@ -28,6 +31,9 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .security: return "lock.shield.fill"
         case .services: return "square.stack.3d.up.fill"
         case .network: return "point.3.connected.trianglepath.dotted"
+        case .memory: return "memorychip.fill"
+        case .hardware: return "cpu.fill"
+        case .maintenance: return "sparkles"
         case .setup: return "plus.circle.fill"
         }
     }
@@ -39,11 +45,21 @@ enum MainSection: String, CaseIterable, Identifiable {
         case .security: return Theme(top: 0x8A2A12, bottom: 0x3C0F08, glow: 0xF0732A, accent: 0xFFC98A)
         case .services: return Theme(top: 0x0D5527, bottom: 0x052313, glow: 0x2FBF5B, accent: 0xA6F7B8)
         case .network: return Theme(top: 0x8A1040, bottom: 0x38071C, glow: 0xF0336A, accent: 0xFFB0C8)
+        case .memory: return Theme(top: 0x6A4A06, bottom: 0x271A02, glow: 0xE3A11C, accent: 0xFFDD86)
+        case .hardware: return Theme(top: 0x24384C, bottom: 0x0C141D, glow: 0x4F86BF, accent: 0xA9DCFF)
+        case .maintenance: return Theme(top: 0x3D145C, bottom: 0x160926, glow: 0xB833E6, accent: 0x6EF3FF)
         case .setup: return Theme(top: 0x521670, bottom: 0x1D0A36, glow: 0xC04BFF, accent: 0xF2B0FF)
         }
     }
     /// Sections whose 3D object stands in the window's top-right corner.
     var hasHero: Bool { self == .connect || self == .security || self == .setup }
+
+    /// Relevant dock sections for the active environment.
+    static func available(for env: HostEnvironment) -> [MainSection] {
+        if env.isPs4 { return [.dashboard, .files, .network, .setup] }
+        if env.isTv { return [.dashboard, .network, .setup] }
+        return MainSection.allCases
+    }
 }
 
 struct Theme {
@@ -74,6 +90,7 @@ enum Assets {
 
 final class Navigator: ObservableObject {
     @Published var section: MainSection = .dashboard
+    @Published var pendingNetworkTab: NetworkCenter.Tab?
 }
 
 final class GlassWindow: NSWindow {
@@ -84,23 +101,31 @@ final class GlassWindow: NSWindow {
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
-    static let canvas = CGSize(width: 1210, height: 860)
+    /// The panel plus room on every side for its soft shadow, the hanging dock and sphere, and the 3D object.
+    static let canvas = CGSize(width: 1300, height: 900)
+    static let minCanvas = CGSize(width: 920, height: 660)
     let navigator = Navigator()
     private var window: NSWindow?
+    private var restoreFrame: NSRect?
 
-    func show(model: Model, section: MainSection? = nil) {
+    func show(model: Model, section: MainSection? = nil, networkTab: NetworkCenter.Tab? = nil) {
+        if let networkTab { navigator.pendingNetworkTab = networkTab }
         if let section { navigator.section = section }
         if window == nil {
             let created = GlassWindow(contentRect: NSRect(origin: .zero, size: MainWindowController.canvas),
-                                      styleMask: [.borderless, .miniaturizable], backing: .buffered, defer: false)
+                                      styleMask: [.borderless, .miniaturizable, .resizable], backing: .buffered, defer: false)
             created.isOpaque = false
             created.backgroundColor = .clear
             created.hasShadow = false              // the panel draws its own, inside the transparent canvas
             created.isMovableByWindowBackground = true
             created.isReleasedWhenClosed = false
+            created.minSize = MainWindowController.minCanvas
+            created.contentMinSize = MainWindowController.minCanvas
             created.title = "Home Lab"
             created.contentView = NSHostingView(rootView: MainView(model: model, navigator: navigator))
             created.center()
+            created.setFrameAutosaveName("HomeLabMainWindow")
+            clampWindowFrame(created)
             created.delegate = self
             window = created
         }
@@ -110,12 +135,190 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    private func clampWindowFrame(_ window: NSWindow) {
+        var frame = window.frame
+        frame.size.width = max(MainWindowController.minCanvas.width, frame.width)
+        frame.size.height = max(MainWindowController.minCanvas.height, frame.height)
+        let onAnyScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(frame.insetBy(dx: 40, dy: 40)) }
+        if !onAnyScreen, let screen = NSScreen.main {
+            let visible = screen.visibleFrame
+            frame.size.width = min(frame.width, visible.width)
+            frame.size.height = min(frame.height, visible.height)
+            frame.origin.x = visible.midX - frame.width / 2
+            frame.origin.y = visible.midY - frame.height / 2
+        }
+        window.setFrame(frame, display: false)
+    }
+
     func close() { window?.close() }
     func miniaturize() { window?.miniaturize(nil) }
+
+    func toggleZoom() {
+        guard let window, let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let isZoomed = abs(window.frame.width - visible.width) < 24 && abs(window.frame.height - visible.height) < 24
+        if isZoomed {
+            let fallbackSize = CGSize(width: min(MainWindowController.canvas.width, visible.width),
+                                      height: min(MainWindowController.canvas.height, visible.height))
+            let target = restoreFrame ?? NSRect(x: visible.midX - fallbackSize.width / 2,
+                                                y: visible.midY - fallbackSize.height / 2,
+                                                width: fallbackSize.width, height: fallbackSize.height)
+            restoreFrame = nil
+            window.setFrame(target, display: true, animate: true)
+        } else {
+            restoreFrame = window.frame
+            window.setFrame(visible, display: true, animate: true)
+        }
+    }
 
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
     }
+}
+
+/// Transparent perimeter overlay for borderless window resizing (8pt edges + 16x16pt corners).
+/// Interior hits return `nil` from `hitTest` so SwiftUI handles every control and drag normally.
+struct WindowResizeEdges: NSViewRepresentable {
+    final class OverlayView: NSView {
+        struct Edge: OptionSet {
+            let rawValue: Int
+            static let left = Edge(rawValue: 1 << 0)
+            static let right = Edge(rawValue: 1 << 1)
+            static let top = Edge(rawValue: 1 << 2)
+            static let bottom = Edge(rawValue: 1 << 3)
+        }
+
+        private let edgeWidth: CGFloat = 8
+        private let cornerSize: CGFloat = 16
+        private var hoveredEdge: Edge = []
+        private var edgeTrackingAreas: [NSTrackingArea] = []
+
+        private func edges(at p: NSPoint) -> Edge {
+            let w = bounds.width, h = bounds.height
+            guard w > cornerSize * 2, h > cornerSize * 2 else { return [] }
+            let nearLeft = p.x <= cornerSize
+            let nearRight = p.x >= w - cornerSize
+            let nearBottom = p.y <= cornerSize
+            let nearTop = p.y >= h - cornerSize
+
+            if nearLeft && nearTop { return [.left, .top] }
+            if nearRight && nearTop { return [.right, .top] }
+            if nearLeft && nearBottom { return [.left, .bottom] }
+            if nearRight && nearBottom { return [.right, .bottom] }
+
+            var e: Edge = []
+            if p.x <= edgeWidth { e.insert(.left) }
+            else if p.x >= w - edgeWidth { e.insert(.right) }
+            if p.y <= edgeWidth { e.insert(.bottom) }
+            else if p.y >= h - edgeWidth { e.insert(.top) }
+            return e
+        }
+
+        private func cursor(for edge: Edge) -> NSCursor {
+            if #available(macOS 15.0, *) {
+                switch edge {
+                case [.left, .top]: return .frameResize(position: .topLeft, directions: .all)
+                case [.right, .top]: return .frameResize(position: .topRight, directions: .all)
+                case [.left, .bottom]: return .frameResize(position: .bottomLeft, directions: .all)
+                case [.right, .bottom]: return .frameResize(position: .bottomRight, directions: .all)
+                case .left: return .frameResize(position: .left, directions: .all)
+                case .right: return .frameResize(position: .right, directions: .all)
+                case .top: return .frameResize(position: .top, directions: .all)
+                case .bottom: return .frameResize(position: .bottom, directions: .all)
+                default: return .arrow
+                }
+            }
+            if (edge.contains(.left) || edge.contains(.right)) && !(edge.contains(.top) || edge.contains(.bottom)) {
+                return .resizeLeftRight
+            }
+            if (edge.contains(.top) || edge.contains(.bottom)) && !(edge.contains(.left) || edge.contains(.right)) {
+                return .resizeUpDown
+            }
+            return .crosshair
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let local = convert(point, from: superview)
+            guard bounds.contains(local), !edges(at: local).isEmpty else { return nil }
+            return self
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in edgeTrackingAreas { removeTrackingArea(area) }
+            edgeTrackingAreas.removeAll()
+            let w = bounds.width, h = bounds.height
+            guard w > cornerSize * 2, h > cornerSize * 2 else { return }
+            let rects: [(NSRect, Edge)] = [
+                (NSRect(x: 0, y: h - cornerSize, width: cornerSize, height: cornerSize), [.left, .top]),
+                (NSRect(x: w - cornerSize, y: h - cornerSize, width: cornerSize, height: cornerSize), [.right, .top]),
+                (NSRect(x: 0, y: 0, width: cornerSize, height: cornerSize), [.left, .bottom]),
+                (NSRect(x: w - cornerSize, y: 0, width: cornerSize, height: cornerSize), [.right, .bottom]),
+                (NSRect(x: cornerSize, y: h - edgeWidth, width: w - cornerSize * 2, height: edgeWidth), .top),
+                (NSRect(x: cornerSize, y: 0, width: w - cornerSize * 2, height: edgeWidth), .bottom),
+                (NSRect(x: 0, y: cornerSize, width: edgeWidth, height: h - cornerSize * 2), .left),
+                (NSRect(x: w - edgeWidth, y: cornerSize, width: edgeWidth, height: h - cornerSize * 2), .right),
+            ]
+            let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow]
+            for (rect, edge) in rects {
+                let area = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: ["edge": edge.rawValue])
+                addTrackingArea(area)
+                edgeTrackingAreas.append(area)
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            if let raw = event.trackingArea?.userInfo?["edge"] as? Int {
+                let edge = Edge(rawValue: raw)
+                hoveredEdge = edge
+                cursor(for: edge).set()
+            }
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            hoveredEdge = []
+            NSCursor.arrow.set()
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let local = convert(event.locationInWindow, from: nil)
+            let activeEdges = edges(at: local)
+            guard !activeEdges.isEmpty, let window else { return }
+            cursor(for: activeEdges).set()
+            let startMouse = NSEvent.mouseLocation
+            let startFrame = window.frame
+            let minSize = window.minSize
+
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                if next.type == .leftMouseUp { break }
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                let dy = current.y - startMouse.y
+                var frame = startFrame
+
+                if activeEdges.contains(.right) {
+                    frame.size.width = max(minSize.width, startFrame.width + dx)
+                } else if activeEdges.contains(.left) {
+                    let newWidth = max(minSize.width, startFrame.width - dx)
+                    frame.origin.x = startFrame.maxX - newWidth
+                    frame.size.width = newWidth
+                }
+
+                if activeEdges.contains(.top) {
+                    frame.size.height = max(minSize.height, startFrame.height + dy)
+                } else if activeEdges.contains(.bottom) {
+                    let newHeight = max(minSize.height, startFrame.height - dy)
+                    frame.origin.y = startFrame.maxY - newHeight
+                    frame.size.height = newHeight
+                }
+
+                window.setFrame(frame, display: true)
+            }
+            NSCursor.arrow.set()
+        }
+    }
+
+    func makeNSView(context: Context) -> OverlayView { OverlayView() }
+    func updateNSView(_ nsView: OverlayView, context: Context) {}
 }
 
 /// A stretch of window the user can grab to move it. Borderless windows have no title bar,
@@ -172,6 +375,11 @@ func confirmAlert(_ title: String, _ text: String, button: String) -> Bool {
 enum Glass26 {
     /// Development renders cannot capture Liquid Glass, so they ask for the drawn stand-in.
     static let enabled = ProcessInfo.processInfo.environment["HOMELAB_NO_GLASS"] == nil
+    /// Real Liquid Glass is drawn (macOS 26 and not a development render).
+    static let active: Bool = {
+        if #available(macOS 26.0, *) { return enabled }
+        return false
+    }()
 }
 
 extension View {
@@ -231,6 +439,8 @@ struct SoftGlow: View {
 }
 
 /// The section's 3D glass object: it floats, and leans toward the pointer.
+/// The artwork is drawn once, shadow included, and Core Animation moves that bitmap on the render
+/// server: the float keeps the display's frame rate whatever the main thread is doing.
 struct HeroObject: View {
     var name: String
     var symbol: String
@@ -242,48 +452,193 @@ struct HeroObject: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-            ZStack {
-                if size >= 200 && pooled {
-                    SoftGlow(color: theme.accent, width: size * 1.1, height: size * 0.4, peak: 0.5).offset(y: size * 0.37)
-                }
-                // The pointer pushes the object around a little; with its slow bob that is enough depth.
-                artwork
-                    .scaleEffect(1 + abs(lean.width * lean.height) * 0.03)
-                    .rotationEffect(.degrees(Double(lean.width) * 3 + sin(t * 0.7) * 1.2))
-                    .offset(x: lean.width * 12, y: lean.height * 10 + CGFloat(sin(t * 1.1)) * 7)
+        ZStack {
+            if size >= 200 && pooled {
+                SoftGlow(color: theme.accent, width: size * 1.1, height: size * 0.4, peak: 0.5).offset(y: size * 0.37)
             }
+            artwork
         }
         .frame(width: size, height: size)
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             guard !reduceMotion else { return }
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) {
-                switch phase {
-                case .active(let point): lean = CGSize(width: point.x / size * 2 - 1, height: point.y / size * 2 - 1)
-                case .ended: lean = .zero
-                }
+            switch phase {
+            case .active(let point): lean = CGSize(width: point.x / size * 2 - 1, height: point.y / size * 2 - 1)
+            case .ended: lean = .zero
             }
         }
         .accessibilityHidden(true)
     }
 
     @ViewBuilder private var artwork: some View {
+        #if SNAPSHOT
+        // The off-screen render does not capture layers, so it draws the artwork still.
         if let image = Assets.image(name) {
             Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 22)
         } else {
-            // Stand-in when the artwork is missing: a glass disc with the section's symbol.
-            ZStack {
-                Circle().fill(LinearGradient(colors: [theme.accent.opacity(0.55), theme.glow.opacity(0.35)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 2)
-                Image(systemName: symbol).font(.system(size: size * 0.3, weight: .medium)).foregroundStyle(.white.opacity(0.92))
-            }
-            .padding(size * 0.14)
-            .shadow(color: .black.opacity(0.35), radius: 24, y: 22)
+            standIn
         }
+        #else
+        if let image = HeroArt.baked(name, size: size) {
+            HeroLayer(image: image, size: size, lean: lean, moving: !reduceMotion)
+        } else {
+            standIn
+        }
+        #endif
+    }
+
+    /// Stand-in when the artwork is missing: a glass disc with the section's symbol.
+    private var standIn: some View {
+        ZStack {
+            Circle().fill(LinearGradient(colors: [theme.accent.opacity(0.55), theme.glow.opacity(0.35)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 2)
+            Image(systemName: symbol).font(.system(size: size * 0.3, weight: .medium)).foregroundStyle(.white.opacity(0.92))
+        }
+        .padding(size * 0.14)
+        .shadow(color: .black.opacity(0.35), radius: 24, y: 22)
+    }
+}
+
+/// Hero artwork scaled to its final size with the drop shadow baked in, cached per name and size.
+enum HeroArt {
+    /// Room around the artwork for the shadow, in points.
+    static let margin: CGFloat = 76
+    private static var cache: [String: CGImage] = [:]
+
+    static func baked(_ name: String, size: CGFloat) -> CGImage? {
+        let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        let key = "\(name)@\(Int(size))x\(scale)"
+        if let hit = cache[key] { return hit }
+        guard let source = Assets.image(name)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let side = Int(((size + margin * 2) * scale).rounded())
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        // Same shadow the SwiftUI version drew: radius 24, 22 points down.
+        context.setShadow(offset: CGSize(width: 0, height: -22 * scale), blur: 48 * scale,
+                          color: CGColor(gray: 0, alpha: 0.35))
+        let fit = min(size / CGFloat(source.width), size / CGFloat(source.height))
+        let drawn = CGSize(width: CGFloat(source.width) * fit * scale, height: CGFloat(source.height) * fit * scale)
+        context.draw(source, in: CGRect(x: (CGFloat(side) - drawn.width) / 2, y: (CGFloat(side) - drawn.height) / 2,
+                                        width: drawn.width, height: drawn.height))
+        let image = context.makeImage()
+        cache[key] = image
+        return image
+    }
+}
+
+/// Hosts the baked artwork in layers: one leans with the pointer, one bobs, one sways.
+struct HeroLayer: NSViewRepresentable {
+    var image: CGImage
+    var size: CGFloat
+    var lean: CGSize
+    var moving: Bool
+
+    func makeNSView(context: Context) -> HeroLayerView { HeroLayerView() }
+
+    func updateNSView(_ view: HeroLayerView, context: Context) {
+        view.show(image: image, size: size, moving: moving)
+        view.lean(lean)
+    }
+}
+
+final class HeroLayerView: NSView {
+    private let leanLayer = CALayer()
+    private let bobLayer = CALayer()
+    private let artLayer = CALayer()
+    private var moving = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        leanLayer.addSublayer(bobLayer)
+        bobLayer.addSublayer(artLayer)
+        layer?.addSublayer(leanLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    // Purely decorative: clicks and drags go to whatever is underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(image: CGImage, size: CGFloat, moving: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let box = CGRect(x: 0, y: 0, width: size, height: size)
+        leanLayer.bounds = box
+        leanLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        bobLayer.frame = box
+        artLayer.frame = box.insetBy(dx: -HeroArt.margin, dy: -HeroArt.margin)
+        artLayer.contents = image
+        CATransaction.commit()
+        self.moving = moving
+        float()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        leanLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    // Layers drop their animations when the view leaves a window; put them back on return.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        float()
+    }
+
+    /// The slow bob and sway. Eased, auto-reversing: the same curves as sin(1.1t) * 7 and sin(0.7t) * 1.2 degrees.
+    private func float() {
+        guard moving, window != nil else {
+            bobLayer.removeAllAnimations()
+            artLayer.removeAllAnimations()
+            return
+        }
+        if bobLayer.animation(forKey: "bob") == nil {
+            bobLayer.add(swing("transform.translation.y", amount: 7, halfPeriod: .pi / 1.1), forKey: "bob")
+        }
+        if artLayer.animation(forKey: "sway") == nil {
+            artLayer.add(swing("transform.rotation.z", amount: 1.2 * .pi / 180, halfPeriod: .pi / 0.7), forKey: "sway")
+        }
+    }
+
+    private func swing(_ keyPath: String, amount: Double, halfPeriod: Double) -> CABasicAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = -amount
+        animation.toValue = amount
+        animation.duration = halfPeriod
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.isRemovedOnCompletion = false
+        return animation
+    }
+
+    /// The pointer pushes the object around a little. Layer coordinates run upward, hence the signs.
+    func lean(_ lean: CGSize) {
+        var transform = CATransform3DMakeTranslation(lean.width * 12, -lean.height * 10, 0)
+        transform = CATransform3DRotate(transform, -lean.width * 3 * .pi / 180, 0, 0, 1)
+        let grow = 1 + abs(lean.width * lean.height) * 0.03
+        transform = CATransform3DScale(transform, grow, grow, 1)
+        guard !CATransform3DEqualToTransform(transform, leanLayer.transform) else { return }
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = leanLayer.presentation()?.transform ?? leanLayer.transform
+        spring.toValue = transform
+        spring.mass = 1
+        spring.stiffness = 158   // response 0.5
+        spring.damping = 17.6    // damping fraction 0.7
+        spring.duration = spring.settlingDuration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        leanLayer.transform = transform
+        CATransaction.commit()
+        leanLayer.add(spring, forKey: "lean")
     }
 }
 
@@ -304,7 +659,7 @@ struct GlassSphere<Content: View>: View {
             Ellipse().fill(LinearGradient(colors: [.white.opacity(bright ? 0.78 : 0.6), .white.opacity(0)],
                                           startPoint: .top, endPoint: .bottom))
                 .frame(width: 64 * k, height: 34 * k).offset(y: -26 * k)
-            SoftGlow(color: theme.accent, width: 72 * k, height: 34 * k, peak: breathing ? 0.75 : 0.45).offset(y: 32 * k)
+            SoftGlow(color: theme.accent, width: 72 * k, height: 34 * k, peak: 0.75).opacity(breathing ? 1 : 0.6).offset(y: 32 * k)
             Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), .white.opacity(0.55)],
                                                  startPoint: .top, endPoint: .bottom), lineWidth: max(1, 1.5 * k))
             content
@@ -459,26 +814,31 @@ struct DockItem: View {
     var item: MainSection
     var selected: Bool
     var warn: Bool
+    var compact = false
     var action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
+        let diameter: CGFloat = compact ? 40 : 50
+        let iconSize: CGFloat = compact ? 15 : 17
+        return Button(action: action) {
+            HStack(spacing: compact ? 0 : 9) {
                 if selected {
-                    GlassSphere(theme: item.theme, diameter: 50, bright: hovering) {
-                        Image(systemName: item.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    GlassSphere(theme: item.theme, diameter: diameter, bright: hovering) {
+                        Image(systemName: item.icon).font(.system(size: iconSize, weight: .semibold)).foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
                     }
                     .shadow(color: .black.opacity(0.35), radius: 5, y: 3)
-                    Text(item.title).font(.system(size: 14, weight: .semibold, design: .rounded)).fixedSize().padding(.trailing, 12)
+                    if !compact {
+                        Text(item.title).font(.system(size: 14, weight: .semibold, design: .rounded)).fixedSize().padding(.trailing, 12)
+                    }
                 } else {
                     ZStack(alignment: .topTrailing) {
-                        Image(systemName: item.icon).font(.system(size: 17, weight: .medium))
+                        Image(systemName: item.icon).font(.system(size: iconSize, weight: .medium))
                             .foregroundStyle(Color.white.opacity(hovering ? 1 : 0.78))
-                            .frame(width: 50, height: 50)
+                            .frame(width: diameter, height: diameter)
                             .background(Circle().fill(Color.white.opacity(hovering ? 0.16 : 0)))
-                        if warn { Circle().fill(Neon.amber).frame(width: 7, height: 7).offset(x: -11, y: 11) }
+                        if warn { Circle().fill(Neon.amber).frame(width: 7, height: 7).offset(x: compact ? -8 : -11, y: compact ? 8 : 11) }
                     }
                 }
             }
@@ -501,58 +861,71 @@ struct MainView: View {
     @StateObject private var wizard = WizardModel()
     @StateObject private var services = ServiceCenter()
     @StateObject private var network = NetworkCenter()
+    @StateObject private var hardware = HardwareCenter()
+    @StateObject private var maintenance = MaintenanceCenter()
     @ObservedObject private var updater = Updater.shared
     @State private var wizardRevealed = 0
 
     private var section: MainSection { navigator.section }
     private var theme: Theme { section.theme }
-    static let panel = CGSize(width: 1100, height: 650)
-    /// Room above and to the right for the 3D object, and below for the dock and the sphere.
-    static let origin = CGPoint(x: 30, y: 110)
     /// Content, dock and sphere share this inset, so everything lines up on the same two edges.
     static let inset: CGFloat = 34
-    private var panel: CGSize { MainView.panel }
-    private var origin: CGPoint { MainView.origin }
     private var blocked: Bool { model.passwordRequest != nil || model.credentialRequest != nil || model.editor != nil }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        GeometryReader { geo in
+            let marginH: CGFloat = min(68, max(24, geo.size.width * 0.04))
+            let marginTop: CGFloat = min(80, max(32, geo.size.height * 0.07))
+            let marginBottom: CGFloat = 72
+            let panel = CGSize(width: max(760, geo.size.width - marginH * 2),
+                               height: max(500, geo.size.height - marginTop - marginBottom))
+            let origin = CGPoint(x: (geo.size.width - panel.width) / 2, y: marginTop)
+            let heroSize: CGFloat = min(310, max(180, panel.width * 0.24))
+            let compactDock = panel.width < 940
+
             ZStack(alignment: .topLeading) {
-                background
-                // Anything not covered by a control or a card moves the window.
-                WindowDragArea()
-                content
-                topBar
-                Grip().frame(width: panel.width, alignment: .center).padding(.top, 12)
-                if blocked { modal }
-            }
-            .frame(width: panel.width, height: panel.height)
-            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [.white.opacity(0.4), .white.opacity(0.08), theme.accent.opacity(0.3)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-            .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
-            .offset(x: origin.x, y: origin.y)
-            if section.hasHero && !blocked {
-                // A good third of it stands outside the panel, above and to the right.
-                HeroObject(name: "hero-" + section.rawValue, symbol: section.icon, theme: theme, size: 310, pooled: false)
-                    .position(x: origin.x + panel.width - 118, y: origin.y + 52)
-                    .id(section)
-                    .transition(.asymmetric(insertion: .scale(scale: 0.7).combined(with: .opacity), removal: .opacity))
-            }
-            // Dock and sphere ride the bottom edge together: one on each end, centred on the same line.
-            HStack(alignment: .center) {
-                dock
-                Spacer()
-                if let spec = actionSpec {
-                    ActionOrb(title: spec.title, icon: spec.icon, busy: spec.busy, enabled: spec.enabled, theme: theme, action: spec.action)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                ZStack(alignment: .topLeading) {
+                    background(panel: panel)
+                    // Anything not covered by a control or a card moves the window.
+                    WindowDragArea()
+                    content(panel: panel)
+                    topBar(panel: panel)
+                    if panel.width >= 880 {
+                        Grip().frame(width: panel.width, alignment: .center).padding(.top, 12)
+                    }
+                    if blocked { modal(panel: panel) }
                 }
+                .frame(width: panel.width, height: panel.height)
+                .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.4), .white.opacity(0.08), theme.accent.opacity(0.3)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+                .overlay(WindowResizeEdges())
+                // Two layers: a wide, faint ambient shadow and a tight contact one, instead of one dark slab.
+                .shadow(color: .black.opacity(0.30), radius: 34, y: 20)
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 3)
+                .offset(x: origin.x, y: origin.y)
+                if section.hasHero && !blocked && panel.width >= 880 {
+                    // A good third of it stands outside the panel, above and to the right.
+                    HeroObject(name: "hero-" + section.rawValue, symbol: section.icon, theme: theme, size: heroSize, pooled: false)
+                        .position(x: origin.x + panel.width - heroSize * 0.38, y: origin.y + heroSize * 0.17)
+                        .id(section)
+                        .transition(.asymmetric(insertion: .scale(scale: 0.7).combined(with: .opacity), removal: .opacity))
+                }
+                // Dock and sphere ride the bottom edge together: one on each end, centred on the same line.
+                HStack(alignment: .center) {
+                    dock(compact: compactDock)
+                    Spacer()
+                    if let spec = actionSpec {
+                        ActionOrb(title: spec.title, icon: spec.icon, busy: spec.busy, enabled: spec.enabled, theme: theme, action: spec.action)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    }
+                }
+                .frame(width: panel.width - MainView.inset * 2, height: ActionOrb.diameter)
+                .position(x: origin.x + panel.width / 2, y: origin.y + panel.height)
             }
-            .frame(width: panel.width - MainView.inset * 2, height: ActionOrb.diameter)
-            .position(x: origin.x + panel.width / 2, y: origin.y + panel.height)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
-        .frame(width: MainWindowController.canvas.width, height: MainWindowController.canvas.height, alignment: .topLeading)
         .preferredColorScheme(.dark)
         .foregroundStyle(.white)
         .tint(theme.accent)
@@ -561,18 +934,53 @@ struct MainView: View {
             model.viewers += 1
             // Nothing configured yet: start at the assistant.
             if model.environments.isEmpty { navigator.section = .setup }
+            if !MainSection.available(for: model.env).contains(navigator.section) {
+                navigator.section = .dashboard
+            }
+            if model.env.isSpecialDevice {
+                network.tab = .devices
+            }
+            if let tab = navigator.pendingNetworkTab {
+                network.tab = tab
+                navigator.pendingNetworkTab = nil
+            }
+        }
+        .onChange(of: model.environmentID) { _ in
+            if !MainSection.available(for: model.env).contains(navigator.section) {
+                navigator.section = .dashboard
+            }
+            if model.env.isSpecialDevice {
+                network.tab = .devices
+            }
+        }
+        .onChange(of: navigator.pendingNetworkTab) { tab in
+            if let tab {
+                network.tab = tab
+                navigator.pendingNetworkTab = nil
+            }
         }
         .onDisappear { model.viewers -= 1 }
     }
 
     /// Each section floods the panel with its own colour; they are stacked and cross-faded.
-    private var background: some View {
+    /// On macOS 26 the panel is Liquid Glass tinted with the section's colour, and the colour wash on top
+    /// stays mostly opaque so text keeps its contrast whatever sits behind the window.
+    private func background(panel: CGSize) -> some View {
+        ZStack {
+            if Glass26.active {
+                Color.clear.liquidGlass(RoundedRectangle(cornerRadius: 34, style: .continuous), tint: theme.bottom.opacity(0.45))
+            }
+            colourWash(panel: panel).opacity(Glass26.active ? 0.8 : 1)
+        }
+    }
+
+    private func colourWash(panel: CGSize) -> some View {
         ZStack {
             ForEach(MainSection.allCases) { item in
                 ZStack {
                     LinearGradient(colors: [item.theme.top, item.theme.bottom], startPoint: .topLeading, endPoint: .bottomTrailing)
                     RadialGradient(gradient: glowGradient(item.theme.glow, peak: 0.95),
-                                   center: .init(x: 0.74, y: 0.22), startRadius: 0, endRadius: 640)
+                                   center: .init(x: 0.74, y: 0.22), startRadius: 0, endRadius: max(640, panel.width * 0.6))
                     SoftGlow(color: item.theme.accent, width: 760, height: 520, peak: 0.2)
                         .position(x: 130, y: panel.height - 20)
                 }
@@ -583,22 +991,24 @@ struct MainView: View {
 
     // MARK: Top bar
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
+    private func topBar(panel: CGSize) -> some View {
+        let noticeMax = max(160, min(430, panel.width - 480))
+        return HStack(spacing: 12) {
             HStack(spacing: 8) {
                 trafficLight(Color(red: 1, green: 0.37, blue: 0.34), "Fechar") { MainWindowController.shared.close() }
                 trafficLight(Color(red: 1, green: 0.74, blue: 0.18), "Minimizar") { MainWindowController.shared.miniaturize() }
+                trafficLight(Color(red: 0.16, green: 0.78, blue: 0.25), "Expandir ou restaurar") { MainWindowController.shared.toggleZoom() }
             }
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
             environmentMenu
-            updatePill
+            updatePill(maxWidth: noticeMax)
             if let notice = model.notice, section != .setup {
                 Label(notice.text, systemImage: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(notice.isError ? Neon.amber : Color.white.opacity(0.9))
                     .lineLimit(1).truncationMode(.tail).help(notice.text)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(Capsule().fill(Color.black.opacity(0.3)))
-                    .frame(maxWidth: 430, alignment: .leading)
+                    .frame(maxWidth: noticeMax, alignment: .leading)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
@@ -607,7 +1017,7 @@ struct MainView: View {
     }
 
     /// Shows up only when there is something to say about updates.
-    @ViewBuilder private var updatePill: some View {
+    @ViewBuilder private func updatePill(maxWidth: CGFloat) -> some View {
         switch updater.state {
         case .available(let release):
             Button { confirmUpdate(release, updater) } label: {
@@ -627,7 +1037,7 @@ struct MainView: View {
             Label("Atualização: " + reason, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Neon.amber).lineLimit(1).help(reason)
                 .padding(.horizontal, 12).padding(.vertical, 6).background(Capsule().fill(Color.black.opacity(0.3)))
-                .frame(maxWidth: 380, alignment: .leading)
+                .frame(maxWidth: min(380, maxWidth), alignment: .leading)
         default:
             EmptyView()
         }
@@ -641,8 +1051,8 @@ struct MainView: View {
     private var environmentMenu: some View {
         Menu {
             ForEach(model.environments) { environment in
-                Button { model.select(environment.id) } label: {
-                    Label(environment.name, systemImage: environment.id == model.environmentID ? "checkmark" : "server.rack")
+                Button { model.selectEnvironment(environment.id) } label: {
+                    Label(environment.name, systemImage: environment.id == model.environmentID ? "checkmark" : environment.menuSymbol)
                 }
             }
             Divider()
@@ -652,16 +1062,21 @@ struct MainView: View {
                                 "O app esquece este ambiente e apaga as credenciais dele do Keychain. Nada é alterado no host.",
                                 button: "Remover") { model.removeCurrentEnvironment() }
             }
-            .disabled(model.environments.isEmpty || model.phase != .idle)
+            .disabled(model.environments.isEmpty || model.phase != .idle || model.env.isLocalMac)
         } label: {
             HStack(spacing: 8) {
                 ZStack {
-                    if model.checkedOnce { SoftGlow(color: model.online ? Neon.green : Neon.red, width: 22, height: 22, peak: 0.55) }
-                    Circle().fill(!model.checkedOnce ? Color.gray : (model.online ? Neon.green : Neon.red)).frame(width: 8, height: 8)
+                    if model.checkedOnce { SoftGlow(color: model.presenceColor, width: 22, height: 22, peak: 0.55) }
+                    Circle().fill(model.presenceColor).frame(width: 8, height: 8)
                 }
                 .frame(width: 14)
+                if model.env.isSpecialDevice {
+                    Image(systemName: model.env.menuSymbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                }
                 Text(model.env.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(!model.checkedOnce ? "verificando…" : (model.clientRunning ? "conectado" : (model.online ? "online" : "offline")))
+                Text(model.presenceLabel)
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(.white.opacity(0.5))
             }
@@ -674,26 +1089,49 @@ struct MainView: View {
 
     // MARK: Content routing
 
-    private var content: some View {
+    private func content(panel: CGSize) -> some View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 switch section {
                 case .dashboard:
-                    DashboardSection(model: model, theme: theme) { target, tab, byMemory in
-                        if let tab { services.tab = tab; services.sortByMemory = byMemory }
-                        navigator.section = target
+                    if model.env.isPs4 {
+                        Ps4DashboardView(model: model, theme: theme) { target in
+                            navigator.section = target
+                        }
+                    } else if model.env.isTv {
+                        TvDashboardView(model: model, theme: theme)
+                    } else {
+                        DashboardSection(model: model, theme: theme, open: { target, tab, byMemory in
+                            if let tab { services.tab = tab; services.sortByMemory = byMemory }
+                            navigator.section = target
+                        }, openNetwork: { tab in
+                            network.tab = tab
+                            navigator.section = .network
+                        })
                     }
                 case .connect: ConnectSection(model: model, theme: theme)
-                case .files: FilesSection(model: model, theme: theme)
+                case .files:
+                    if model.env.isPs4 {
+                        Ps4FilesView(model: model, theme: theme)
+                    } else {
+                        FilesSection(model: model, theme: theme)
+                    }
                 case .security: SecuritySection(model: model, theme: theme)
                 case .services: ServicesSection(model: model, center: services, theme: theme)
                 case .network: NetworkSection(model: model, center: network, theme: theme)
+                case .memory: MemorySection(model: model, center: hardware, explorer: hardware.explorer, theme: theme)
+                case .hardware: HardwareSection(model: model, center: hardware, theme: theme)
+                case .maintenance:
+                    MaintenanceSection(model: model, center: maintenance, theme: theme) { folderPath in
+                        model.setFileRoot(folderPath)
+                        navigator.section = .files
+                    }
                 case .setup: SetupSection(wizard: wizard, model: model, theme: theme, revealed: $wizardRevealed)
                 }
             }
             .padding(.top, 62).padding(.horizontal, MainView.inset).padding(.bottom, 58)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .id(section)
+            .id("\(section.rawValue)-\(model.env.effectivePlatform.rawValue)")
             .transition(.opacity.combined(with: .offset(y: 10)))
         }
         .frame(width: panel.width, height: panel.height)
@@ -711,11 +1149,13 @@ struct MainView: View {
 
     /// The sections, in a Liquid Glass tray on the panel's bottom-left edge. The current one is a
     /// lit sphere with its name; the others are icons resting in the glass.
-    private var dock: some View {
-        HStack(spacing: 4) {
-            ForEach(MainSection.allCases) { item in DockItem(item: item, selected: item == section, warn: warns(item)) { navigator.section = item } }
+    private func dock(compact: Bool) -> some View {
+        HStack(spacing: compact ? 2 : 4) {
+            ForEach(MainSection.available(for: model.env)) { item in
+                DockItem(item: item, selected: item == section, warn: warns(item), compact: compact) { navigator.section = item }
+            }
         }
-        .padding(6)
+        .padding(compact ? 5 : 6)
         .liquidGlass(Capsule())
         .shadow(color: .black.opacity(0.45), radius: 16, y: 10)
         .fixedSize()
@@ -730,6 +1170,9 @@ struct MainView: View {
         case .dashboard:
             return ActionSpec(title: "Atualizar", icon: "arrow.clockwise", busy: model.refreshing) { Task { await model.refresh() } }
         case .connect:
+            if model.env.isLocalMac {
+                return ActionSpec(title: "Terminal", icon: "terminal.fill") { model.openTerminal() }
+            }
             if model.clientRunning { return ActionSpec(title: "Encerrar", icon: "stop.fill") { Task { await model.disconnect() } } }
             return ActionSpec(title: "Conectar", icon: "play.fill", busy: model.phase == .preparing,
                               enabled: model.ports[model.effectiveTarget.rawValue] == true) { Task { await model.connect() } }
@@ -738,6 +1181,61 @@ struct MainView: View {
             return ActionSpec(title: "Destrancar", icon: "key.fill", busy: model.busyAction != nil) { Task { await model.unlockKeyrings() } }
         case .setup:
             return setupAction
+        case .memory:
+            if model.env.isMac {
+                return ActionSpec(title: "Purgar", icon: "sparkles", busy: model.busyAction != nil) {
+                    if confirmAlert("Purgar cache de RAM?", "Libera o cache inativo de arquivos no macOS usando purge.", button: "Purgar") {
+                        Task { await hardware.cleanup(.all, model) }
+                    }
+                }
+            }
+            let full = HardwareCenter.Cleanup.full
+            return ActionSpec(title: "Limpar", icon: "sparkles", busy: model.busyAction != nil) {
+                if confirmAlert(full.title + "?", full.detail, button: "Limpar tudo") { Task { await hardware.cleanup(full, model) } }
+            }
+        case .hardware:
+            return ActionSpec(title: hardware.copied == nil ? "Copiar tudo" : "Copiado", icon: hardware.copied == nil ? "doc.on.doc.fill" : "checkmark",
+                              enabled: hardware.report != nil) {
+                hardware.copyAll(.text, host: hardware.report?.summary?.hostname ?? model.env.name)
+            }
+        case .maintenance:
+            switch maintenance.tab {
+            case .cleanup:
+                let count = maintenance.selectedCategories.count
+                let totalMB = maintenance.selectedReclaimableMB
+                let hasReview = maintenance.selectedCategories.contains { !$0.safe }
+                return ActionSpec(title: "Limpar", icon: "sparkles",
+                                  busy: maintenance.cleaning || model.busyAction != nil,
+                                  enabled: count > 0 && !maintenance.scanning && !maintenance.cleaning && model.busyAction == nil) {
+                    let note = hasReview
+                        ? "Inclui categoria(s) marcadas para revisar. Confirme antes de prosseguir."
+                        : "Somente categorias seguras selecionadas. Dados pessoais não são alterados."
+                    if confirmAlert("Limpar \(formatMemory(totalMB)) em \(model.env.name)?",
+                                    "Remove \(count) categoria(s) selecionada(s). \(note)", button: "Limpar") {
+                        Task { await maintenance.runSelectedCleanup(model) }
+                    }
+                }
+            case .packages:
+                return ActionSpec(title: "Atualizar", icon: "arrow.clockwise",
+                                  busy: maintenance.loadingPackages,
+                                  enabled: !maintenance.loadingPackages && maintenance.acting == nil) {
+                    Task { await maintenance.loadPackages(model) }
+                }
+            case .tasks:
+                return ActionSpec(title: "Analisar", icon: "magnifyingglass",
+                                  busy: maintenance.scanning,
+                                  enabled: !maintenance.scanning && !maintenance.cleaning && maintenance.acting == nil) {
+                    Task { await maintenance.scan(model) }
+                }
+            case .deep:
+                return nil   // the tab has its own Analisar / Reanalisar / Lixeira controls
+            case .agents:
+                return ActionSpec(title: "Atualizar", icon: "arrow.clockwise",
+                                  busy: maintenance.agentsLoading,
+                                  enabled: !maintenance.agentsLoading && maintenance.acting == nil && !maintenance.promptRunning) {
+                    Task { await maintenance.loadAgents(model) }
+                }
+            }
         case .files, .services, .network:
             return nil
         }
@@ -788,12 +1286,12 @@ struct MainView: View {
 
     // MARK: Modal (secrets)
 
-    private var modal: some View {
+    private func modal(panel: CGSize) -> some View {
         ZStack {
             Color.black.opacity(0.5)
             // A password asked while the editor is open (saving a root-owned file) goes on top of it.
             if let request = model.editor {
-                RemoteEditor(model: model, request: request).opacity(model.passwordRequest == nil ? 1 : 0.25)
+                RemoteEditor(model: model, request: request, panelSize: panel).opacity(model.passwordRequest == nil ? 1 : 0.25)
             }
             if model.passwordRequest != nil || model.credentialRequest != nil { secretCard }
         }
@@ -805,7 +1303,8 @@ struct MainView: View {
         ZStack {
             VStack(alignment: .leading, spacing: 14) {
                 if let request = model.passwordRequest {
-                    SecretPrompt(title: request.title, message: request.message, fields: [("Senha do Linux", true)],
+                    SecretPrompt(title: request.title, message: request.message,
+                                 fields: [(model.env.isMac ? "Senha do macOS" : "Senha do Linux", true)],
                                  saveLabel: "Guardar no Keychain deste Mac", confirm: "Continuar") { values, save in
                         request.answer(values.first, save)
                     } onCancel: { request.answer(nil, false) }
@@ -830,6 +1329,7 @@ struct MainView: View {
 struct RemoteEditor: View {
     @ObservedObject var model: Model
     var request: Model.EditorRequest
+    var panelSize: CGSize = CGSize(width: 1100, height: 650)
     @State private var text = ""
     @State private var original = ""
     @State private var info: FileContent?
@@ -837,7 +1337,9 @@ struct RemoteEditor: View {
     @State private var message: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let width = min(max(panelSize.width - 80, 560), 960)
+        let height = min(max(panelSize.height - 90, 380), 620)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(request.title).font(.system(size: 17, weight: .semibold, design: .rounded))
@@ -869,7 +1371,7 @@ struct RemoteEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 820, height: 500)
+        .frame(width: width, height: height)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.25)))
         .shadow(color: .black.opacity(0.5), radius: 30, y: 12)
@@ -1016,33 +1518,71 @@ struct DashboardSection: View {
     var theme: Theme
     /// Jumps to another section; for Services, optionally to a tab and a sort order.
     var open: (MainSection, ServiceCenter.Tab?, Bool) -> Void
+    var openNetwork: (NetworkCenter.Tab) -> Void = { _ in }
     private let slow = Timer.publish(every: 120, on: .main, in: .common).autoconnect()
     private var metrics: HostMetrics? { model.status?.metrics }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .bottom) {
-                SectionHeader(kicker: model.env.name, title: "Visão geral")
-                Spacer()
-                Text(model.lastUpdate.map { "Atualizado " + $0.formatted(date: .omitted, time: .standard) } ?? "Verificando…")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).monospacedDigit()
-            }
-            HStack(spacing: 14) {
-                health.frame(width: 310)
-                VStack(spacing: 12) {
-                    HStack(spacing: 12) { cpu; memory }
-                    HStack(spacing: 12) { gpu; network }
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let wideTop = w >= 860
+            let wideLower = w >= 960
+            let needsScroll = !wideTop || !wideLower || h < 515
+            let healthWidth = min(max(w * 0.30, 260), 360)
+
+            let bodyContent = VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .bottom) {
+                    SectionHeader(kicker: model.env.name, title: "Visão geral")
+                    Spacer()
+                    Text(model.lastUpdate.map { "Atualizado " + $0.formatted(date: .omitted, time: .standard) } ?? "Verificando…")
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).monospacedDigit()
+                }
+                if wideTop {
+                    HStack(spacing: 14) {
+                        health.frame(width: healthWidth)
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) { cpu; memory }
+                            HStack(spacing: 12) { gpu; network }
+                        }
+                    }
+                    .frame(height: 168)
+                } else {
+                    VStack(spacing: 12) {
+                        health.frame(height: 148)
+                        HStack(spacing: 12) { cpu; memory }.frame(height: 82)
+                        HStack(spacing: 12) { gpu; network }.frame(height: 82)
+                    }
+                }
+                quickActions(width: w).frame(height: 92)
+                if wideLower {
+                    let accessW = max(230, min(320, w * 0.27))
+                    let systemW = max(210, min(290, w * 0.25))
+                    let servicesW = max(150, min(210, w * 0.17))
+                    HStack(spacing: 14) {
+                        access.frame(width: accessW)
+                        disksCard.frame(maxWidth: .infinity)
+                        systemCard.frame(width: systemW)
+                        services.frame(width: servicesW)
+                    }
+                    .frame(height: 156)
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        access.frame(minHeight: 150)
+                        disksCard.frame(minHeight: 150)
+                        systemCard.frame(minHeight: 150)
+                        services.frame(minHeight: 150)
+                    }
                 }
             }
-            .frame(height: 168)
-            quickActions.frame(height: 92)
-            HStack(spacing: 14) {
-                access.frame(width: 296)
-                disksCard
-                systemCard.frame(width: 268)
-                services.frame(width: 172)
+
+            if needsScroll {
+                ScrollView(showsIndicators: false) {
+                    bodyContent
+                }
+            } else {
+                bodyContent
             }
-            .frame(height: 156)
         }
         .task { await model.refreshSystem() }
         .onReceive(slow) { _ in Task { await model.refreshSystem() } }
@@ -1058,7 +1598,7 @@ struct DashboardSection: View {
         if failed > 0 { list.append("\(failed) serviço(s) com falha") }
         if let temp = metrics?.cpuTemp, temp >= 85 { list.append(String(format: "CPU a %.0f °C", temp)) }
         if model.status?.lockedKeyrings.isEmpty == false { list.append("Cofre trancado") }
-        if model.status?.remoteDesktopActive == false { list.append("Compartilhamento parado") }
+        if !model.env.isLocalMac && model.status?.remoteDesktopActive == false { list.append("Compartilhamento parado") }
         if model.system?.rebootRequired == true { list.append("Reinício pendente") }
         return list
     }
@@ -1090,7 +1630,27 @@ struct DashboardSection: View {
                 .frame(width: 84, height: 84)
             }
             Spacer(minLength: 0)
-            if let disk {
+            if model.checkedOnce && !model.online && !model.env.isLocalMac {
+                HStack(spacing: 8) {
+                    if !model.env.isRpi {
+                        Button {
+                            Task { await model.wakeCurrentHostViaRpi() }
+                        } label: {
+                            Label(model.busyAction != nil ? "Acordando…" : "Acordar via RPi (WoL)", systemImage: "bolt.circle.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .buttonStyle(GlassButtonStyle())
+                        .disabled(model.busyAction != nil)
+                    }
+                    Button {
+                        openNetwork(.devices)
+                    } label: {
+                        Label("Dispositivos LAN", systemImage: "rectangle.connected.to.line.below")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(GlassButtonStyle())
+                }
+            } else if let disk {
                 HStack(spacing: 6) {
                     Text("Disco " + disk.mount).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.head)
                     if model.disks.count > 1 {
@@ -1110,14 +1670,16 @@ struct DashboardSection: View {
     /// A metric with its recent history; a click opens the place where it can be acted on.
     private func tile(_ title: String, _ value: String, _ note: String, history: [Double], ceiling: Double?,
                       help: String, action: (() -> Void)? = nil) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                 Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                Text(note).font(.system(size: 11)).foregroundStyle(theme.accent).lineLimit(1).minimumScaleFactor(0.85)
+                Text(note).font(.system(size: 11)).foregroundStyle(theme.accent).lineLimit(1).minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 6)
-            Sparkline(values: history, ceiling: ceiling, color: theme.accent).frame(width: 124, height: 44)
+            .layoutPriority(1)
+            Spacer(minLength: 4)
+            Sparkline(values: history, ceiling: ceiling, color: theme.accent)
+                .frame(minWidth: 44, idealWidth: 96, maxWidth: 140, minHeight: 44, maxHeight: 44)
             if action != nil { Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.4)) }
         }
         .pane(13)
@@ -1138,7 +1700,7 @@ struct DashboardSection: View {
     private var memory: some View {
         let used = metrics?.memUsedMB ?? 0, total = metrics?.memTotalMB ?? 0
         return tile("Memória", "\(formatGB(used)) GB", "de \(formatGB(total)) GB", history: model.history.memory, ceiling: 100,
-                    help: "Ver os processos que mais usam memória") { open(.services, .processes, true) }
+                    help: "Abrir a aba Memória") { open(.memory, nil, false) }
     }
 
     private var gpu: some View {
@@ -1156,47 +1718,95 @@ struct DashboardSection: View {
 
     // MARK: Quick actions
 
-    private var quickActions: some View {
+    @ViewBuilder private func quickActions(width: CGFloat) -> some View {
         let locked = model.status?.lockedKeyrings.count ?? 0
         let failed = model.system?.failedUnits ?? 0
         let busy = model.busyAction != nil
-        return HStack(alignment: .top, spacing: 0) {
-            if model.clientRunning {
-                QuickOrb(icon: "stop.fill", title: "Encerrar", detail: "sessão RDP", theme: theme) { Task { await model.disconnect() } }
-            } else {
-                QuickOrb(icon: "play.fill", title: "Conectar", detail: "últimas opções", theme: theme,
-                            enabled: model.ports[model.effectiveTarget.rawValue] == true && model.phase == .idle) { Task { await model.connect() } }
-            }
-            QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "SSH", theme: theme, enabled: model.sshAlias != nil) {
-                if let url = model.sshAlias.flatMap({ URL(string: "ssh://" + $0) }) { NSWorkspace.shared.open(url) }
-            }
-            QuickOrb(icon: "key.fill", title: "Cofres", detail: locked > 0 ? "destrancar \(locked)" : "abertos", theme: theme,
-                        enabled: locked > 0 && !busy) { Task { await model.unlockKeyrings() } }
-            QuickOrb(icon: "memorychip.fill", title: "Cache",
-                        detail: model.system?.cacheMB.map { "liberar " + formatGB($0) + " GB" } ?? "liberar", theme: theme, enabled: !busy) {
-                Task { await model.systemAction("drop-caches", label: "Liberar cache") }
-            }
-            QuickOrb(icon: "eraser.fill", title: "Falhas", detail: failed > 0 ? "limpar \(failed)" : "nenhuma", theme: theme,
-                        enabled: failed > 0 && !busy) { Task { await model.systemAction("reset-failed", label: "Limpar falhas") } }
-            QuickOrb(icon: "shippingbox.fill", title: "Docker", detail: "limpar sobras", theme: theme, enabled: !busy) {
-                if confirmAlert("Limpar o Docker em \(model.env.name)?",
-                                "Remove imagens sem etiqueta e o cache de build. Containers, volumes e imagens em uso ficam.", button: "Limpar") {
-                    Task { await model.systemAction("docker-prune", label: "Limpar Docker") }
+        let powerActions = (model.env.isMac ? AdminAction.macPresets : AdminAction.presets)
+            .filter { $0.id == "reboot" || $0.id == "poweroff" }
+        let row = HStack(alignment: .top, spacing: 4) {
+            if model.env.isLocalMac {
+                QuickOrb(icon: "folder.fill", title: "Finder", detail: "pasta pessoal", theme: theme) {
+                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
                 }
-            }
-            QuickOrb(icon: "arrow.triangle.2.circlepath", title: "RDP", detail: "reiniciar", theme: theme, enabled: !busy) {
-                if confirmAlert("Reiniciar o compartilhamento de tela?",
-                                "A sessão RDP aberta cai e pode ser reconectada em seguida.", button: "Reiniciar") {
-                    Task { await model.systemAction("restart-sharing", label: "Reiniciar compartilhamento") }
+                QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "local", theme: theme) {
+                    model.openTerminal()
+                }
+                QuickOrb(icon: "network", title: "DNS", detail: "limpar cache", theme: theme, enabled: !busy) {
+                    Task { await model.systemAction("flush-dns", label: "Limpar DNS") }
+                }
+                QuickOrb(icon: "memorychip.fill", title: "Cache",
+                         detail: model.system?.cacheMB.map { "purgar " + formatGB($0) + " GB" } ?? "purgar RAM", theme: theme, enabled: !busy) {
+                    Task { await model.systemAction("drop-caches", label: "Purgar RAM") }
+                }
+                QuickOrb(icon: "eraser.fill", title: "Falhas", detail: failed > 0 ? "limpar \(failed)" : "nenhuma", theme: theme,
+                         enabled: failed > 0 && !busy) { Task { await model.systemAction("reset-failed", label: "Limpar falhas") } }
+                QuickOrb(icon: "shippingbox.fill", title: "Docker", detail: "limpar sobras", theme: theme, enabled: !busy) {
+                    if confirmAlert("Limpar o Docker em \(model.env.name)?",
+                                    "Remove imagens sem etiqueta e o cache de build. Containers, volumes e imagens em uso ficam.", button: "Limpar") {
+                        Task { await model.systemAction("docker-prune", label: "Limpar Docker") }
+                    }
+                }
+                QuickOrb(icon: "arrow.triangle.2.circlepath", title: "VNC", detail: "reiniciar", theme: theme, enabled: !busy) {
+                    if confirmAlert("Reiniciar Compartilhamento de Tela?",
+                                    "Reinicia o serviço de compartilhamento de tela (VNC) deste Mac.", button: "Reiniciar") {
+                        Task { await model.systemAction("restart-sharing", label: "Reiniciar VNC") }
+                    }
+                }
+            } else {
+                if model.checkedOnce && !model.online && !model.env.isRpi {
+                    QuickOrb(icon: "bolt.circle.fill", title: "Acordar", detail: "WoL via RPi", theme: theme, enabled: !busy) {
+                        Task { await model.wakeCurrentHostViaRpi() }
+                    }
+                }
+                if model.env.isRpi {
+                    QuickOrb(icon: "bolt.circle.fill", title: "Acordar Lab", detail: "WoL via RPi", theme: theme, enabled: !busy) {
+                        Task { await model.wakeHostViaRpi(deviceId: "homelab", label: "Home Lab", wait: true) }
+                    }
+                    QuickOrb(icon: "rectangle.connected.to.line.below", title: "Disp. LAN", detail: "rede via RPi", theme: theme) {
+                        openNetwork(.devices)
+                    }
+                } else if model.clientRunning {
+                    QuickOrb(icon: "stop.fill", title: "Encerrar", detail: "sessão RDP", theme: theme) { Task { await model.disconnect() } }
+                } else {
+                    QuickOrb(icon: "play.fill", title: "Conectar", detail: "últimas opções", theme: theme,
+                             enabled: model.ports[model.effectiveTarget.rawValue] == true && model.phase == .idle) { Task { await model.connect() } }
+                }
+                QuickOrb(icon: "terminal.fill", title: "Terminal", detail: "SSH", theme: theme, enabled: model.sshAlias != nil) {
+                    model.openTerminal()
+                }
+                QuickOrb(icon: "key.fill", title: "Cofres", detail: locked > 0 ? "destrancar \(locked)" : "abertos", theme: theme,
+                         enabled: locked > 0 && !busy) { Task { await model.unlockKeyrings() } }
+                QuickOrb(icon: "memorychip.fill", title: "Cache",
+                         detail: model.system?.cacheMB.map { "liberar " + formatGB($0) + " GB" } ?? "liberar", theme: theme, enabled: !busy) {
+                    Task { await model.systemAction("drop-caches", label: "Liberar cache") }
+                }
+                QuickOrb(icon: "eraser.fill", title: "Falhas", detail: failed > 0 ? "limpar \(failed)" : "nenhuma", theme: theme,
+                         enabled: failed > 0 && !busy) { Task { await model.systemAction("reset-failed", label: "Limpar falhas") } }
+                QuickOrb(icon: "shippingbox.fill", title: "Docker", detail: "limpar sobras", theme: theme, enabled: !busy) {
+                    if confirmAlert("Limpar o Docker em \(model.env.name)?",
+                                    "Remove imagens sem etiqueta e o cache de build. Containers, volumes e imagens em uso ficam.", button: "Limpar") {
+                        Task { await model.systemAction("docker-prune", label: "Limpar Docker") }
+                    }
+                }
+                if !model.env.isRpi {
+                    QuickOrb(icon: "arrow.triangle.2.circlepath", title: "RDP", detail: "reiniciar", theme: theme, enabled: !busy) {
+                        if confirmAlert("Reiniciar o compartilhamento de tela?",
+                                        "A sessão RDP aberta cai e pode ser reconectada em seguida.", button: "Reiniciar") {
+                            Task { await model.systemAction("restart-sharing", label: "Reiniciar compartilhamento") }
+                        }
+                    }
                 }
             }
             Menu {
                 Button("Suspender…") {
-                    if confirmAlert("Suspender \(model.env.name)?", "O host dorme e some da rede até alguém acordá-lo nele mesmo.", button: "Suspender") {
+                    if confirmAlert("Suspender \(model.env.name)?",
+                                    model.env.isLocalMac ? "Coloca este Mac em repouso agora." : "O host entra em suspensão e pode ser acordado novamente via Wake-on-LAN pelo Raspberry Pi.",
+                                    button: "Suspender") {
                         Task { await model.systemAction("suspend", label: "Suspender") }
                     }
                 }
-                ForEach(AdminAction.presets.filter { $0.id == "reboot" || $0.id == "poweroff" }) { action in
+                ForEach(powerActions) { action in
                     Button(action.title + "…") {
                         if confirmAlert(action.title, action.confirm ?? "", button: "Executar") { Task { await model.runAdmin(action) } }
                     }
@@ -1207,25 +1817,51 @@ struct DashboardSection: View {
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).disabled(busy)
         }
         .padding(.horizontal, 6)
+
+        if width < 840 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                row.frame(minWidth: 780)
+            }
+        } else {
+            row
+        }
     }
 
     // MARK: Lower row
 
     private var access: some View {
         let status = model.status
-        var monitors = status?.physicalMonitors.map { "\($0.name) \($0.width)×\($0.height)" } ?? []
-        if monitors.isEmpty { monitors.append("sem monitor físico") }
-        monitors += (status?.monitors.filter(\.virtual) ?? []).map { "virtual \($0.width)×\($0.height)" }
+        var monitors: [String]
+        if model.env.isLocalMac {
+            monitors = model.displays.map { "\($0.name) \($0.size.width)×\($0.size.height)" }
+            if monitors.isEmpty { monitors = status?.physicalMonitors.map { "\($0.name) \($0.width)×\($0.height)" } ?? [] }
+            if monitors.isEmpty { monitors.append("sem monitor conectado") }
+        } else {
+            monitors = status?.physicalMonitors.map { "\($0.name) \($0.width)×\($0.height)" } ?? []
+            if monitors.isEmpty { monitors.append("sem monitor físico") }
+            monitors += (status?.monitors.filter(\.virtual) ?? []).map { "virtual \($0.width)×\($0.height)" }
+        }
         return VStack(alignment: .leading, spacing: 8) {
             Text("Acesso remoto").font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
-            FlowLayout(spacing: 5) {
-                Chip(text: "Sessão \(model.env.sessionPort)", state: model.ports["session"])
-                if let login = model.env.loginPort { Chip(text: "Login \(login)", state: model.ports["login"]) }
-                Chip(text: "SSH", state: model.checkedOnce ? model.sshAlias != nil : nil)
-                if model.env.lanHost != nil { Chip(text: "SMB", state: model.ports["smb"]) }
+            if model.env.isLocalMac {
+                FlowLayout(spacing: 5) {
+                    Chip(text: "VNC 5900", state: model.ports["vnc"])
+                    Chip(text: "SSH 22", state: model.ports["ssh"])
+                    Chip(text: "SMB 445", state: model.ports["smb"])
+                    Chip(text: "API 7420", state: model.ports["agent"])
+                }
+            } else {
+                FlowLayout(spacing: 5) {
+                    Chip(text: "Sessão \(model.env.sessionPort)", state: model.ports["session"])
+                    if let login = model.env.loginPort { Chip(text: "Login \(login)", state: model.ports["login"]) }
+                    Chip(text: "SSH", state: model.checkedOnce ? model.sshAlias != nil : nil)
+                    if model.env.lanHost != nil { Chip(text: "SMB", state: model.ports["smb"]) }
+                }
             }
             Label(monitors.joined(separator: " · "), systemImage: "display").lineLimit(1)
-            Label(status.map { $0.rdpClients == 0 ? "nenhum cliente RDP" : "\($0.rdpClients) cliente(s) RDP" } ?? "—", systemImage: "person.2")
+            if !model.env.isLocalMac {
+                Label(status.map { $0.rdpClients == 0 ? "nenhum cliente RDP" : "\($0.rdpClients) cliente(s) RDP" } ?? "—", systemImage: "person.2")
+            }
             Label([metrics?.lanIP, metrics?.tailscaleIP].compactMap { $0 }.joined(separator: " · "), systemImage: "network")
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).textSelection(.enabled)
         }
@@ -1275,8 +1911,14 @@ struct DashboardSection: View {
                 }
                 Spacer(minLength: 4)
                 Button("Instalar") {
-                    if let action = AdminAction.presets.first(where: { $0.id == "apt-upgrade" }),
-                       confirmAlert(action.title, action.confirm ?? "", button: "Instalar") { Task { await model.runAdmin(action); await model.refreshSystem() } }
+                    if model.env.isMac {
+                        if confirmAlert("Atualizar pacotes Homebrew?", "Executa brew upgrade para instalar as atualizações pendentes.", button: "Atualizar") {
+                            Task { await model.systemAction("brew-upgrade", label: "Atualizar Homebrew") }
+                        }
+                    } else if let action = AdminAction.presets.first(where: { $0.id == "apt-upgrade" }),
+                              confirmAlert(action.title, action.confirm ?? "", button: "Instalar") {
+                        Task { await model.runAdmin(action); await model.refreshSystem() }
+                    }
                 }
                 .buttonStyle(GlassButtonStyle()).disabled((system?.updates ?? 0) == 0 || model.busyAction != nil)
             }
@@ -1341,80 +1983,224 @@ struct ConnectSection: View {
     private let presets = ["1280x720", "1600x900", "1920x1080", "2560x1080", "2560x1440", "3440x1440"]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 30) {
-            VStack(alignment: .leading, spacing: 18) {
-                SectionHeader(kicker: model.env.name, title: "Área de trabalho remota", subtitle: subtitle)
-                VStack(spacing: 14) {
-                    FeatureRow(icon: "arrow.left.arrow.right", title: "Destino", theme: theme) {
-                        Picker("Destino", selection: Binding(get: { model.effectiveTarget }, set: { model.target = $0 })) {
-                            ForEach(model.env.targets) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let stacked = w < 820
+            let leftWidth = min(max(w * 0.60, 440), 760)
+            if model.env.isLocalMac {
+                localMacConnect(width: w, stacked: stacked, leftWidth: leftWidth)
+            } else {
+                remoteConnect(width: w, stacked: stacked, leftWidth: leftWidth)
+            }
+        }
+        .onChange(of: model.effectiveMode) { newMode in
+            if newMode == .mirror && model.sizeTag != "full" { model.sizeTag = "fit" }
+        }
+    }
+
+    private func localMacConnect(width: CGFloat, stacked: Bool, leftWidth: CGFloat) -> some View {
+        let metrics = model.status?.metrics
+        let tsIP = metrics?.tailscaleIP
+        let lanIP = metrics?.lanIP
+        let apiURL = "http://\(tsIP ?? lanIP ?? "localhost"):7420"
+        let hasToken = model.readAgentToken() != nil
+
+        let left = VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(kicker: model.env.name, title: "Acesso Remoto & Agente Tailscale",
+                          subtitle: "Monitore e controle este Mac pelo Galaxy S24 ou acesse-o via VNC, SSH e SMB na rede local ou Tailscale.")
+            VStack(alignment: .leading, spacing: 12) {
+                Text("SERVIÇOS DE ACESSO NESTE MAC").font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
+                FlowLayout(spacing: 8) {
+                    Chip(text: "VNC 5900", state: model.checkedOnce ? model.ports["vnc"] : nil)
+                    Chip(text: "SSH 22", state: model.checkedOnce ? model.ports["ssh"] : nil)
+                    Chip(text: "SMB 445", state: model.checkedOnce ? model.ports["smb"] : nil)
+                    Chip(text: "Agente S24 :7420", state: model.checkedOnce ? model.ports["agent"] : nil)
+                }
+                HStack(spacing: 16) {
+                    if let lanIP {
+                        Label("LAN: " + lanIP, systemImage: "wifi").font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                     }
-                    if model.effectiveTarget == .session {
-                        FeatureRow(icon: "rectangle.on.rectangle", title: "Tela", theme: theme) {
-                            Picker("Tela", selection: $model.mode) {
-                                Text("Tela virtual").tag(ScreenMode.virtual)
-                                if let monitor = model.mirrorSource {
-                                    Text(verbatim: "Espelhar \(monitor.name) · \(monitor.width)×\(monitor.height)").tag(ScreenMode.mirror)
-                                } else if model.mode == .mirror {
-                                    Text("Espelhar (indisponível)").tag(ScreenMode.mirror)
-                                }
-                            }
-                            .labelsHidden().fixedSize()
-                        }
+                    if let tsIP {
+                        Label("Tailscale: " + tsIP, systemImage: "point.3.connected.trianglepath.dotted").font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                     }
-                    FeatureRow(icon: "macwindow", title: "Abrir em", theme: theme) {
-                        Picker("Abrir em", selection: Binding(
-                            get: { model.usesAllDisplays ? Model.allDisplays : (model.selectedDisplay?.name ?? "") },
-                            set: { model.displayName = $0 })) {
-                            ForEach(model.displays) { display in
-                                Text(verbatim: "\(display.name) · \(display.size.width)×\(display.size.height)").tag(display.name)
-                            }
-                            if model.displays.count > 1 && model.effectiveMode == .virtual {
-                                Divider()
-                                Text(verbatim: "Todos os monitores · \(model.displays.count) telas").tag(Model.allDisplays)
+                }
+                .foregroundStyle(.white.opacity(0.8))
+            }
+            .pane(16).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                FeatureRow(icon: "iphone.radiowaves.left.and.right", title: "API Tailscale (Galaxy S24)", detail: apiURL, theme: theme) {
+                    Button {
+                        copyToPasteboard(apiURL)
+                        model.notice = Model.Notice(text: "URL Tailscale copiada.", isError: false)
+                    } label: { Label("Copiar URL", systemImage: "doc.on.doc") }
+                }
+                FeatureRow(icon: "key.fill", title: "Token de autenticação do Agente",
+                           detail: hasToken ? "~/.config/homelab-agent/token" : "arquivo de token não encontrado", theme: theme, warn: !hasToken) {
+                    Button {
+                        if let token = model.readAgentToken() {
+                            copyToPasteboard(token)
+                            model.notice = Model.Notice(text: "Token do agente copiado.", isError: false)
+                        } else {
+                            model.notice = Model.Notice(text: "Token não encontrado em ~/.config/homelab-agent/token.", isError: true)
+                        }
+                    } label: { Label("Copiar Token", systemImage: "key") }
+                    .disabled(!hasToken)
+                }
+                FlowLayout(spacing: 8) {
+                    Button {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: { Label("Ajustes de Compartilhamento", systemImage: "gearshape.fill") }
+                    Button { model.openTerminal() } label: { Label("Abrir Terminal", systemImage: "terminal.fill") }
+                }
+            }
+            .buttonStyle(GlassButtonStyle())
+            .pane(16).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+
+        let right = localDisplaysPreview(compact: stacked)
+
+        return Group {
+            if stacked {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        left
+                        right
+                    }
+                }
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    ScrollView(showsIndicators: false) { left }.frame(width: leftWidth)
+                    VStack(spacing: 0) {
+                        Spacer().frame(height: 120)
+                        right
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+    }
+
+    private func localDisplaysPreview(compact: Bool) -> some View {
+        let screens = model.displays.map { (size: $0.size, label: $0.name) }
+        let total = max(1, screens.reduce(0) { $0 + $1.size.width })
+        let tallest = max(1, screens.map(\.size.height).max() ?? 1)
+        let scale = min(280.0 / Double(total), 120.0 / Double(tallest))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(screens.count > 1 ? "MONITORES LOCAIS (\(screens.count))" : "MONITOR LOCAL")
+                .font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
+            if screens.isEmpty {
+                Text("Nenhum monitor detectado.").font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, minHeight: 110, alignment: .center)
+            } else {
+                HStack(alignment: .bottom, spacing: 6) {
+                    ForEach(Array(screens.enumerated()), id: \.offset) { _, screen in
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(LinearGradient(colors: [theme.accent.opacity(0.35), theme.glow.opacity(0.2)], startPoint: .top, endPoint: .bottom))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.accent.opacity(0.8), lineWidth: 1))
+                            .overlay(Text(verbatim: "\(screen.size.width)×\(screen.size.height)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                                .minimumScaleFactor(0.6).lineLimit(1).padding(4))
+                            .frame(width: max(40, Double(screen.size.width) * scale), height: max(26, Double(screen.size.height) * scale))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 110, alignment: .center)
+            }
+            Text(screens.isEmpty ? "—" : screens.map(\.label).joined(separator: " + "))
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        }
+        .pane(16)
+        .frame(maxWidth: compact ? .infinity : 360)
+        .frame(height: 214)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func remoteConnect(width: CGFloat, stacked: Bool, leftWidth: CGFloat) -> some View {
+        let left = VStack(alignment: .leading, spacing: 18) {
+            SectionHeader(kicker: model.env.name, title: "Área de trabalho remota", subtitle: subtitle)
+            VStack(spacing: 14) {
+                FeatureRow(icon: "arrow.left.arrow.right", title: "Destino", theme: theme) {
+                    Picker("Destino", selection: Binding(get: { model.effectiveTarget }, set: { model.target = $0 })) {
+                        ForEach(model.env.targets) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+                }
+                if model.effectiveTarget == .session {
+                    FeatureRow(icon: "rectangle.on.rectangle", title: "Tela", theme: theme) {
+                        Picker("Tela", selection: $model.mode) {
+                            Text("Tela virtual").tag(ScreenMode.virtual)
+                            if let monitor = model.mirrorSource {
+                                Text(verbatim: "Espelhar \(monitor.name) · \(monitor.width)×\(monitor.height)").tag(ScreenMode.mirror)
+                            } else if model.mode == .mirror {
+                                Text("Espelhar (indisponível)").tag(ScreenMode.mirror)
                             }
                         }
                         .labelsHidden().fixedSize()
                     }
-                    FeatureRow(icon: "aspectratio", title: "Resolução", theme: theme) {
-                        HStack {
-                            if model.sizeTag == "custom" && model.effectiveMode == .virtual && !model.usesAllDisplays {
-                                TextField("1920x1080", text: $model.customSize).textFieldStyle(.roundedBorder).frame(width: 96)
-                            }
-                            Picker("Resolução", selection: $model.sizeTag) {
-                                Text(fitLabel).tag("fit")
-                                Text("Tela cheia").tag("full")
-                                if model.effectiveMode == .virtual {
-                                    Divider()
-                                    ForEach(presets, id: \.self) { Text($0.replacingOccurrences(of: "x", with: " × ")).tag($0) }
-                                    Text("Outra…").tag("custom")
-                                }
-                            }
-                            .labelsHidden().fixedSize().disabled(model.usesAllDisplays)
+                }
+                FeatureRow(icon: "macwindow", title: "Abrir em", theme: theme) {
+                    Picker("Abrir em", selection: Binding(
+                        get: { model.usesAllDisplays ? Model.allDisplays : (model.selectedDisplay?.name ?? "") },
+                        set: { model.displayName = $0 })) {
+                        ForEach(model.displays) { display in
+                            Text(verbatim: "\(display.name) · \(display.size.width)×\(display.size.height)").tag(display.name)
+                        }
+                        if model.displays.count > 1 && model.effectiveMode == .virtual {
+                            Divider()
+                            Text(verbatim: "Todos os monitores · \(model.displays.count) telas").tag(Model.allDisplays)
                         }
                     }
-                    FeatureRow(icon: "doc.on.clipboard", title: "Área de transferência", theme: theme) {
-                        Toggle("Área de transferência", isOn: $model.clipboard).toggleStyle(.switch).labelsHidden()
+                    .labelsHidden().fixedSize()
+                }
+                FeatureRow(icon: "aspectratio", title: "Resolução", theme: theme) {
+                    HStack {
+                        if model.sizeTag == "custom" && model.effectiveMode == .virtual && !model.usesAllDisplays {
+                            TextField("1920x1080", text: $model.customSize).textFieldStyle(.roundedBorder).frame(width: 96)
+                        }
+                        Picker("Resolução", selection: $model.sizeTag) {
+                            Text(fitLabel).tag("fit")
+                            Text("Tela cheia").tag("full")
+                            if model.effectiveMode == .virtual {
+                                Divider()
+                                ForEach(presets, id: \.self) { Text($0.replacingOccurrences(of: "x", with: " × ")).tag($0) }
+                                Text("Outra…").tag("custom")
+                            }
+                        }
+                        .labelsHidden().fixedSize().disabled(model.usesAllDisplays)
                     }
                 }
-                .pane(18).fixedSize(horizontal: false, vertical: true)
-                .disabled(model.phase != .idle)
-                if model.phase == .connected {
-                    Label("Sessão aberta", systemImage: "checkmark.circle.fill").font(.system(size: 13, weight: .medium)).foregroundStyle(Neon.green)
+                FeatureRow(icon: "doc.on.clipboard", title: "Área de transferência", theme: theme) {
+                    Toggle("Área de transferência", isOn: $model.clipboard).toggleStyle(.switch).labelsHidden()
                 }
-                Spacer(minLength: 0)
             }
-            .frame(width: 580)
-            VStack(spacing: 0) {
-                Spacer().frame(height: 158)
-                preview
+            .pane(18).fixedSize(horizontal: false, vertical: true)
+            .disabled(model.phase != .idle)
+            if model.phase == .connected {
+                Label("Sessão aberta", systemImage: "checkmark.circle.fill").font(.system(size: 13, weight: .medium)).foregroundStyle(Neon.green)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 0)
         }
-        .onChange(of: model.effectiveMode) { newMode in
-            if newMode == .mirror && model.sizeTag != "full" { model.sizeTag = "fit" }
+
+        return Group {
+            if stacked {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        left
+                        preview(maxWidth: .infinity)
+                    }
+                }
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    ScrollView(showsIndicators: false) { left }.frame(width: leftWidth)
+                    VStack(spacing: 0) {
+                        Spacer().frame(height: 140)
+                        preview(maxWidth: 360)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
         }
     }
 
@@ -1430,11 +2216,11 @@ struct ConnectSection: View {
         }
     }
 
-    private var preview: some View {
+    private func preview(maxWidth: CGFloat) -> some View {
         let screens = plannedScreens
         let total = max(1, screens.reduce(0) { $0 + $1.size.width })
         let tallest = max(1, screens.map(\.size.height).max() ?? 1)
-        let scale = min(300.0 / Double(total), 120.0 / Double(tallest))
+        let scale = min(280.0 / Double(total), 120.0 / Double(tallest))
         return VStack(alignment: .leading, spacing: 10) {
             Text(model.effectiveMode == .mirror ? "ESPELHO DO MONITOR DO HOST" : (screens.count > 1 ? "TELAS VIRTUAIS NO HOST" : "TELA VIRTUAL NO HOST"))
                 .font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
@@ -1453,7 +2239,8 @@ struct ConnectSection: View {
             Text(screens.map(\.label).joined(separator: " + ")).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
         }
         .pane(16)
-        .frame(width: 340, height: 214)
+        .frame(maxWidth: maxWidth)
+        .frame(height: 214)
         .accessibilityElement(children: .combine)
     }
 
@@ -1484,14 +2271,20 @@ struct FilesSection: View {
             HStack(alignment: .bottom) {
                 SectionHeader(kicker: model.env.name, title: "Arquivos")
                 Spacer()
-                if let share = model.env.smbURL.flatMap(URL.init(string:)) {
+                if model.env.isLocalMac {
+                    Button {
+                        let path = model.fileRoot.isEmpty ? NSHomeDirectory() : model.fileRoot
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    } label: { Label("Abrir no Finder", systemImage: "folder") }
+                        .buttonStyle(GlassButtonStyle())
+                } else if let share = model.env.smbURL.flatMap(URL.init(string:)) {
                     Button { NSWorkspace.shared.open(share) } label: { Label("Abrir no Finder", systemImage: "folder") }
                         .buttonStyle(GlassButtonStyle()).disabled(model.ports["smb"] != true)
                 }
                 Button {
-                    if let url = model.sshAlias.flatMap({ URL(string: "ssh://" + $0) }) { NSWorkspace.shared.open(url) }
+                    model.openTerminal()
                 } label: { Label("Terminal", systemImage: "terminal") }
-                .buttonStyle(GlassButtonStyle()).disabled(model.sshAlias == nil)
+                .buttonStyle(GlassButtonStyle()).disabled(!model.env.isLocalMac && model.sshAlias == nil)
             }
             HStack(spacing: 10) {
                 Button { model.fileRootUp() } label: { Image(systemName: "arrow.up") }
@@ -1521,7 +2314,7 @@ struct FilesSection: View {
                 } else if root != nil && rows.isEmpty {
                     Text("Pasta vazia").foregroundStyle(.white.opacity(0.6)).padding(10)
                 } else if root == nil {
-                    Text(model.sshAlias == nil ? "Sem SSH: a árvore precisa do host online." : "Carregando…")
+                    Text(model.sshAlias == nil ? (model.env.isLocalMac ? "Carregando pasta local…" : "Sem SSH: a árvore precisa do host online.") : "Carregando…")
                         .foregroundStyle(.white.opacity(0.6)).padding(10)
                 }
                 ForEach(rows) { row in fileRow(row) }
@@ -1548,8 +2341,11 @@ struct FilesSection: View {
                 ProgressView().controlSize(.mini)
             } else if !row.entry.dir {
                 Text(formatBytes(row.entry.size)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.5))
-                Button { Task { await model.download(row) } } label: { Image(systemName: "arrow.down.circle") }
-                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.7)).help("Baixar para Downloads")
+                Button { Task { await model.download(row) } } label: {
+                    Image(systemName: model.env.isLocalMac ? "arrow.up.forward.app" : "arrow.down.circle")
+                }
+                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.7))
+                    .help(model.env.isLocalMac ? "Mostrar no Finder" : "Baixar para Downloads")
             }
         }
         .padding(.leading, CGFloat(row.depth) * 18 + 8).padding(.trailing, 10).padding(.vertical, 5)
@@ -1563,7 +2359,7 @@ struct FilesSection: View {
             if row.entry.dir {
                 Button("Abrir como raiz") { model.setFileRoot(row.path) }
             } else {
-                Button("Baixar para Downloads") { Task { await model.download(row) } }
+                Button(model.env.isLocalMac ? "Mostrar no Finder" : "Baixar para Downloads") { Task { await model.download(row) } }
             }
         }
         .accessibilityElement(children: .combine)
@@ -1579,32 +2375,64 @@ struct SecuritySection: View {
     @State private var command = ""
 
     var body: some View {
-        let status = model.status
-        let locked = status?.lockedKeyrings ?? []
-        return HStack(alignment: .top, spacing: 30) {
-            VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(kicker: model.env.name, title: "Segurança", subtitle: status?.sudoNeedsPassword == false
-                              ? "Autentique o host daqui, sem tocar na tela dele. Este host não pede senha para sudo."
-                              : "Autentique o host daqui, sem tocar na tela dele. A senha do Linux é pedida uma vez e pode ficar no Keychain.")
+        GeometryReader { geo in
+            let w = geo.size.width
+            let stacked = w < 820
+            let leftWidth = min(max(w * 0.62, 460), 780)
+            let status = model.status
+            let locked = status?.lockedKeyrings ?? []
+            let presets = model.env.isMac ? AdminAction.macPresets : AdminAction.presets
+            let gridCols = (stacked ? w : leftWidth) < 500 ? 2 : 3
+
+            let left = VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(kicker: model.env.name, title: "Segurança", subtitle: model.env.isLocalMac
+                              ? (status?.sudoNeedsPassword == false
+                                 ? "Administre este Mac diretamente. sudo está liberado sem senha."
+                                 : "Administre este Mac diretamente. A senha do macOS é pedida uma vez e pode ficar no Keychain.")
+                              : (status?.sudoNeedsPassword == false
+                                 ? "Autentique o host daqui, sem tocar na tela dele. Este host não pede senha para sudo."
+                                 : "Autentique o host daqui, sem tocar na tela dele. A senha do Linux é pedida uma vez e pode ficar no Keychain."))
                 VStack(spacing: 13) {
-                    FeatureRow(icon: status?.locked == true ? "lock.fill" : "lock.open.fill", title: "Tela",
-                               detail: status?.locked == true ? "bloqueada" : "desbloqueada", theme: theme, warn: status?.locked == true) {
-                        Button("Desbloquear") { Task { await model.unlockScreen() } }.disabled(status?.locked != true)
-                    }
-                    FeatureRow(icon: "key.fill", title: "Cofres do GNOME",
-                               detail: locked.isEmpty ? "todos abertos" : locked.map(\.label).joined(separator: ", ") + " trancado",
-                               theme: theme, warn: !locked.isEmpty) {
-                        Button("Destrancar") { Task { await model.unlockKeyrings() } }.disabled(locked.isEmpty)
-                    }
-                    FeatureRow(icon: "person.badge.shield.checkmark.fill", title: "Diálogos de administrador",
-                               detail: status?.polkitOpen == true ? "liberados sem senha" : "pedem senha na tela do host", theme: theme) {
-                        if status?.polkitOpen == true {
-                            Button("Voltar a pedir") { Task { await model.setPolkit(false) } }
-                        } else {
-                            Button("Liberar…") {
-                                if confirmAlert("Liberar diálogos de administrador em \(model.env.name)?",
-                                                "Instala uma regra polkit no host: pedidos de administrador feitos pelo seu usuário passam sem diálogo de senha. Qualquer programa rodando como você ganha esse poder. Dá para desfazer aqui mesmo.",
-                                                button: "Liberar") { Task { await model.setPolkit(true) } }
+                    if model.env.isLocalMac {
+                        FeatureRow(icon: "display", title: "Tela",
+                                   detail: status?.locked == true ? "em repouso / bloqueada" : "ativa", theme: theme) {
+                            Button("Acordar display") { Task { await model.unlockScreen() } }
+                        }
+                        FeatureRow(icon: "terminal.fill", title: "Permissões sudo",
+                                   detail: status?.sudoNeedsPassword == false ? "liberado sem senha" : "pede senha de administrador", theme: theme) {
+                            Text(status?.sudoNeedsPassword == false ? "NOPASSWD" : "com senha")
+                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accent)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(Capsule().fill(theme.accent.opacity(0.16)))
+                        }
+                        FeatureRow(icon: "flame.fill", title: "Firewall do macOS",
+                                   detail: "Gerenciado pelos Ajustes de Rede do sistema", theme: theme) {
+                            Button("Abrir Ajustes") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                        }
+                    } else {
+                        FeatureRow(icon: status?.locked == true ? "lock.fill" : "lock.open.fill", title: "Tela",
+                                   detail: status?.locked == true ? "bloqueada" : "desbloqueada", theme: theme, warn: status?.locked == true) {
+                            Button("Desbloquear") { Task { await model.unlockScreen() } }.disabled(status?.locked != true)
+                        }
+                        FeatureRow(icon: "key.fill", title: "Cofres do GNOME",
+                                   detail: locked.isEmpty ? "todos abertos" : locked.map(\.label).joined(separator: ", ") + " trancado",
+                                   theme: theme, warn: !locked.isEmpty) {
+                            Button("Destrancar") { Task { await model.unlockKeyrings() } }.disabled(locked.isEmpty)
+                        }
+                        FeatureRow(icon: "person.badge.shield.checkmark.fill", title: "Diálogos de administrador",
+                                   detail: status?.polkitOpen == true ? "liberados sem senha" : "pedem senha na tela do host", theme: theme) {
+                            if status?.polkitOpen == true {
+                                Button("Voltar a pedir") { Task { await model.setPolkit(false) } }
+                            } else {
+                                Button("Liberar…") {
+                                    if confirmAlert("Liberar diálogos de administrador em \(model.env.name)?",
+                                                    "Instala uma regra polkit no host: pedidos de administrador feitos pelo seu usuário passam sem diálogo de senha. Qualquer programa rodando como você ganha esse poder. Dá para desfazer aqui mesmo.",
+                                                    button: "Liberar") { Task { await model.setPolkit(true) } }
+                                }
                             }
                         }
                     }
@@ -1620,8 +2448,8 @@ struct SecuritySection: View {
                             Text(busy + "…").font(.system(size: 11)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                         }
                     }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                        ForEach(AdminAction.presets) { action in
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: gridCols), spacing: 8) {
+                        ForEach(presets) { action in
                             Button {
                                 if let question = action.confirm, !confirmAlert(action.title, question, button: "Executar") { return }
                                 Task { await model.runAdmin(action) }
@@ -1646,35 +2474,60 @@ struct SecuritySection: View {
                 .pane(16).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .frame(width: 620)
             .disabled(model.busyAction != nil && model.passwordRequest == nil)
-            VStack(spacing: 12) {
-                Spacer().frame(height: 146)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("COMO O HOST AUTENTICA").font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
+
+            let rightInfo = VStack(alignment: .leading, spacing: 8) {
+                Text(model.env.isLocalMac ? "ESTADO DE SEGURANÇA" : "COMO O HOST AUTENTICA")
+                    .font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
+                if model.env.isLocalMac {
+                    Label(status?.sudoNeedsPassword == false ? "sudo não pede senha" : "sudo pede a senha do macOS", systemImage: "terminal")
+                    Label("Execução local direta (sem SSH)", systemImage: "desktopcomputer")
+                    if let user = status?.user {
+                        Label("Usuário: " + user, systemImage: "person.circle")
+                    }
+                } else {
                     Label(status?.sudoNeedsPassword == false ? "sudo não pede senha" : "sudo pede a senha do Linux", systemImage: "terminal")
                     Label(status?.polkitOpen == true ? "diálogos de admin liberados" : "diálogos de admin pedem senha", systemImage: "person.badge.shield.checkmark")
                     Label("\(status?.keyrings?.count ?? 0) cofre(s), \(locked.count) trancado(s)", systemImage: "key")
                 }
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
-                .pane(14).frame(width: 340).fixedSize(horizontal: false, vertical: true)
-                ZStack(alignment: .topTrailing) {
-                    ScrollView {
-                        Text(model.actionOutput ?? "A saída dos comandos de administrador aparece aqui.")
-                            .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                            .foregroundStyle(.white.opacity(model.actionOutput == nil ? 0.45 : 0.9))
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    }
-                    if model.actionOutput != nil {
-                        Button { model.actionOutput = nil } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).padding(6).help("Limpar saída")
+            }
+            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+            .pane(14).fixedSize(horizontal: false, vertical: true)
+
+            let rightOutput = ZStack(alignment: .topTrailing) {
+                ScrollView {
+                    Text(model.actionOutput ?? "A saída dos comandos de administrador aparece aqui.")
+                        .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                        .foregroundStyle(.white.opacity(model.actionOutput == nil ? 0.45 : 0.9))
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
+                if model.actionOutput != nil {
+                    Button { model.actionOutput = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).padding(6).help("Limpar saída")
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.35)))
+
+            if stacked {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        left
+                        rightInfo
+                        rightOutput.frame(height: 160)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.35)))
-                .frame(width: 340)
-                .padding(.bottom, 50)
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    ScrollView(showsIndicators: false) { left }.frame(width: leftWidth)
+                    VStack(spacing: 12) {
+                        Spacer().frame(height: 120)
+                        rightInfo
+                        rightOutput
+                            .padding(.bottom, 30)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -1696,8 +2549,11 @@ struct SetupSection: View {
     @Binding var revealed: Int
 
     var body: some View {
-        HStack(alignment: .top, spacing: 30) {
-            VStack(alignment: .leading, spacing: 14) {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let stacked = w < 820
+            let leftWidth = min(max(w * 0.62, 460), 760)
+            let stepsPane = VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     ForEach(WizardModel.Step.allCases, id: \.rawValue) { step in
                         Capsule().fill(step.rawValue <= wizard.step.rawValue ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.white.opacity(0.18)))
@@ -1731,18 +2587,31 @@ struct SetupSection: View {
                     Text(busy + "…").font(.system(size: 12, design: .monospaced)).foregroundStyle(theme.accent)
                 }
             }
-            .frame(width: 600)
-            VStack(spacing: 0) {
-                Spacer().frame(height: 158)
-                VStack(spacing: 12) {
-                    Text("LIGAÇÃO").font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    LinkDiagram(state: linkState, hostName: hostLabel)
-                    if wizard.step == .done { SuccessBurst().scaleEffect(0.6).frame(height: 48) }
-                }
-                .pane(16).frame(width: 340, height: wizard.step == .done ? 210 : 150)
+            let diagram = VStack(spacing: 12) {
+                Text("LIGAÇÃO").font(.system(size: 10, weight: .semibold)).kerning(1.2).foregroundStyle(.white.opacity(0.5))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                LinkDiagram(state: linkState, hostName: hostLabel)
+                if wizard.step == .done { SuccessBurst().scaleEffect(0.6).frame(height: 48) }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .pane(16)
+            .frame(maxWidth: stacked ? .infinity : 360)
+            .frame(height: wizard.step == .done ? 210 : 150)
+
+            if stacked {
+                VStack(alignment: .leading, spacing: 14) {
+                    stepsPane
+                    diagram
+                }
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    stepsPane.frame(width: leftWidth)
+                    VStack(spacing: 0) {
+                        Spacer().frame(height: 140)
+                        diagram
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
         }
     }
 

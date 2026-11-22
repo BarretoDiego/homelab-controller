@@ -215,16 +215,27 @@ struct ServicesSection: View {
     private let ticker = Timer.publish(every: 12, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 14) {
-                SectionHeader(kicker: model.env.name, title: "Serviços")
-                Spacer()
-                tabs
-            }
-            toolbar
-            HStack(alignment: .top, spacing: 12) {
-                list.pane(6).frame(width: 450)
-                detail.pane(16)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let listWidth = min(max(w * 0.39, 280), 480)
+            VStack(alignment: .leading, spacing: 12) {
+                if w < 780 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionHeader(kicker: model.env.name, title: "Serviços")
+                        tabs(compact: true)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 14) {
+                        SectionHeader(kicker: model.env.name, title: "Serviços")
+                        Spacer(minLength: 8)
+                        tabs(compact: w < 900)
+                    }
+                }
+                toolbar(width: w)
+                HStack(alignment: .top, spacing: 12) {
+                    list.pane(6).frame(width: listWidth)
+                    detail.pane(16).frame(maxWidth: .infinity)
+                }
             }
         }
         .task(id: center.tab) { await center.refresh(model) }
@@ -239,14 +250,15 @@ struct ServicesSection: View {
 
     // MARK: Chrome
 
-    private var tabs: some View {
-        HStack(spacing: 4) {
+    private func tabs(compact: Bool) -> some View {
+        HStack(spacing: compact ? 2 : 4) {
             ForEach(ServiceCenter.Tab.allCases) { tab in
                 let selected = tab == center.tab
                 Button { center.tab = tab } label: {
                     Label(tab.title + count(tab), systemImage: tab.icon)
-                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .font(.system(size: compact ? 11 : 12, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, compact ? 9 : 12).padding(.vertical, 7)
                         .background(Capsule().fill(Color.white.opacity(selected ? 0.2 : 0.0001)))
                         .foregroundStyle(selected ? theme.accent : Color.white.opacity(0.8))
                 }
@@ -271,7 +283,7 @@ struct ServicesSection: View {
         }
     }
 
-    private var toolbar: some View {
+    private func toolbar(width: CGFloat) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.5))
@@ -283,22 +295,22 @@ struct ServicesSection: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Capsule().fill(Color.black.opacity(0.25)))
-            .frame(width: 230)
+            .frame(minWidth: 140, idealWidth: 210, maxWidth: width < 820 ? 180 : 250)
             if center.tab == .units {
                 Picker("Grupo", selection: $center.unitFilter) {
                     ForEach(UnitFilter.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 230)
+                .pickerStyle(.segmented).labelsHidden().frame(minWidth: 165, idealWidth: 210, maxWidth: 230)
             }
             if center.tab == .processes {
                 Picker("Ordem", selection: $center.sortByMemory) {
                     Text("CPU").tag(false)
                     Text("Memória").tag(true)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 145)
                 .onChange(of: center.sortByMemory) { _ in Task { await center.refresh(model) } }
             }
-            Spacer()
+            Spacer(minLength: 4)
             if let message = center.message {
                 Label(message.text, systemImage: message.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(message.isError ? Neon.amber : Neon.green)
@@ -318,7 +330,8 @@ struct ServicesSection: View {
                 switch center.tab {
                 case .units:
                     let rows = center.visibleUnits
-                    if rows.isEmpty { empty(center.unitFilter == .mine ? "Nenhum serviço em ~/.config/systemd/user." : "Nada encontrado.") }
+                    let emptyMine = model.env.isMac ? "Nenhum LaunchAgent ou serviço Homebrew encontrado." : "Nenhum serviço em ~/.config/systemd/user."
+                    if rows.isEmpty { empty(center.unitFilter == .mine ? emptyMine : "Nada encontrado.") }
                     ForEach(rows) { unit in unitRow(unit) }
                 case .containers:
                     if let error = center.dockerError { empty("Docker: " + error) }
@@ -351,7 +364,8 @@ struct ServicesSection: View {
     }
 
     private func empty(_ text: String) -> some View {
-        Text(center.loadedOnce.contains(center.tab) ? text : (model.sshAlias == nil && model.checkedOnce ? "Sem SSH: o host precisa estar online." : "Carregando…"))
+        let offlineMsg = model.env.isLocalMac ? "O script local não respondeu." : "Sem SSH: o host precisa estar online."
+        return Text(center.loadedOnce.contains(center.tab) ? text : (model.sshAlias == nil && model.checkedOnce ? offlineMsg : "Carregando…"))
             .font(.system(size: 13)).foregroundStyle(.white.opacity(0.6)).padding(12)
     }
 
@@ -486,7 +500,7 @@ struct ServicesSection: View {
             HeroObject(name: "hero-services", symbol: "square.stack.fill", theme: theme, size: 170)
             Text("\(center.images.count) imagens · \(unused.count) sem uso").font(.system(size: 15, weight: .semibold, design: .rounded))
             Text("Remova uma imagem sem uso pela lixeira ao lado, ou limpe de uma vez as sem etiqueta e o cache de build.")
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).multilineTextAlignment(.center).frame(width: 300)
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).multilineTextAlignment(.center).frame(maxWidth: 320)
             Button("Limpar sobras do Docker") {
                 if confirmAlert("Limpar o Docker em \(model.env.name)?",
                                 "Remove imagens sem etiqueta e o cache de build. Containers, volumes e imagens em uso ficam.", button: "Limpar") {
@@ -531,13 +545,14 @@ struct ServicesSection: View {
     }
 
     private func controls<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 8) {
+        FlowLayout(spacing: 8) {
             content()
             if let acting = center.acting {
-                ProgressView().controlSize(.small)
-                Text(acting + "…").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(acting + "…").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                }
             }
-            Spacer(minLength: 0)
         }
         .buttonStyle(GlassButtonStyle())
         .disabled(center.acting != nil)
@@ -599,8 +614,8 @@ struct ServicesSection: View {
                     Button { Task { await center.unitAction("reset-failed", label: "Limpar falha", model) } } label: { Label("Limpar falha", systemImage: "eraser") }
                 }
                 if let file = unit.file {
-                    Button { model.editor = Model.EditorRequest(path: file, title: "Unidade " + unit.name, reload: unit.scope) } label: {
-                        Label("Editar unidade", systemImage: "square.and.pencil")
+                    Button { model.editor = Model.EditorRequest(path: file, title: (model.env.isMac ? "Plist " : "Unidade ") + unit.name, reload: unit.scope) } label: {
+                        Label(model.env.isMac ? "Editar plist" : "Editar unidade", systemImage: "square.and.pencil")
                     }
                 }
                 if unit.canToggleBoot {

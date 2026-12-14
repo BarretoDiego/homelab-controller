@@ -4,6 +4,20 @@
     "feature": "Visão geral do host no macOS",
     "platform": "macOS",
     "alt": "Janela principal do Home Lab no macOS exibindo saúde do host, CPU, memória, GPU, rede, ações rápidas de RDP/SSH/Docker/Cache, discos, atualizações e serviços",
-    "caption": "Visão geral no macOS com métricas em tempo real (CPU, RAM, GPU, discos e rede), ações rápidas (Conectar RDP, SSH, cofres, limpeza, Docker, energia) e dock de seções."
+    "caption": "Visão geral no macOS com métricas em tempo real (CPU, RAM, GPU, discos e rede), ações rápidas e dock de seções."
+  },
+  {
+    "file": "metricas-e-acoes.png",
+    "feature": "Telemetria e ações rápidas",
+    "platform": "macOS",
+    "alt": "Detalhe do Home Lab mostrando cards de saúde do host, CPU, GPU com VRAM, memória, tráfego de rede e botões de Conectar, Terminal SSH, Cofres, Cache, Docker, RDP e Energia",
+    "caption": "Métricas em tempo real de CPU, GPU/VRAM, RAM e rede acima dos atalhos de um clique para RDP, SSH, cofres, limpeza, Docker e energia."
+  },
+  {
+    "file": "acesso-discos-servicos.png",
+    "feature": "Acesso remoto, discos e serviços",
+    "platform": "macOS",
+    "alt": "Detalhe do Home Lab exibindo estado do RDP e SSH, pontos de montagem de discos, atualizações pendentes do sistema, containers ativos e barra flutuante de navegação",
+    "caption": "Estado de RDP/SSH (inclusive sem monitor físico), volumes montados, atualizações apt, serviços systemd/Docker e a barra de seções."
   }
 ]

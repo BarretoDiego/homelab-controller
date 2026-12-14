@@ -116,7 +116,7 @@ func runSelfTest() -> Int32 {
           && normalizeFingerprint(String(pin.dropLast())) == nil && normalizeFingerprint(pin + "00") == nil
           && normalizeFingerprint("sha256:" + pin) == nil && normalizeFingerprint(String(pin.dropLast()) + "g") == nil)
     check("ssh target: aliases, user@host and addresses", validSSHTarget("homelab-mesh") && validSSHTarget("ana@10.0.0.9")
-          && validSSHTarget("me@host.tail.ts.net") && validSSHTarget("user@[fe80::1]"))
+          && validSSHTarget("me@host.example.ts.net") && validSSHTarget("user@[fe80::1]"))
     check("ssh target: options, spaces and shell characters are refused", !validSSHTarget("-oProxyCommand=x")
           && !validSSHTarget("") && !validSSHTarget("a b") && !validSSHTarget("host;rm") && !validSSHTarget("a@b@c")
           && !validSSHTarget("host$(x)") && !validSSHTarget(String(repeating: "a", count: 300)))
@@ -266,7 +266,7 @@ func runSelfTest() -> Int32 {
           && portURL(ports[3], environment: env, tunnelPort: nil) == nil
           && portURL(ports[0], environment: other, tunnelPort: nil)?.host == "192.0.2.10")
     check("firewall: state and allowed ports decode", portList?.firewall.state == "active" && portList?.firewall.allowed == [445])
-    let ts: TailscaleInfo? = decode(#"{"installed":true,"version":"1.104.1","state":"Running","name":"box.tail.ts.net","ips":["100.1.1.1"],"serve":[{"port":443,"path":"/","funnel":false,"target":"http://127.0.0.1:3774","url":"https://box.tail.ts.net/"},{"port":8443,"path":"/","funnel":true,"target":"http://127.0.0.1:3101","url":"https://box.tail.ts.net:8443/"}],"peers":[{"name":"mac","ip":"100.2.2.2","os":"macOS","online":true}]}"#)
+    let ts: TailscaleInfo? = decode(#"{"installed":true,"version":"1.104.1","state":"Running","name":"box.example.ts.net","ips":["100.1.1.1"],"serve":[{"port":443,"path":"/","funnel":false,"target":"http://127.0.0.1:3774","url":"https://box.example.ts.net/"},{"port":8443,"path":"/","funnel":true,"target":"http://127.0.0.1:3101","url":"https://box.example.ts.net:8443/"}],"peers":[{"name":"mac","ip":"100.2.2.2","os":"macOS","online":true}]}"#)
     check("tailscale: status, serve and funnel decode", ts?.running == true && ts?.serve.filter(\.funnel).map(\.port) == [8443] && ts?.peers.first?.online == true)
     check("tailscale: absent or stopped", (decode(#"{"installed":false,"serve":[],"peers":[]}"#) as TailscaleInfo?)?.running == false
           && (decode(#"{"installed":true,"state":"NeedsLogin","serve":[],"peers":[]}"#) as TailscaleInfo?)?.running == false)
@@ -320,7 +320,7 @@ func runSelfTest() -> Int32 {
           && powerProfileTitle("custom") == "custom")
 
     // Setup wizard.
-    let ready: DetectInfo? = decode(#"{"user":"ana","hostname":"box","osName":"Ubuntu 26.04","desktop":"GNOME Shell 50.1","graphicalSession":true,"hasGrd":true,"hasOpenssl":true,"hasApt":true,"hasGi":true,"lanIP":"192.168.1.9","tailscaleName":"box.tail.ts.net","sudoNeedsPassword":false,"rdp":{"enabled":true,"port":3390,"fingerprint":"aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44","hasCredentials":true},"loginRdp":{"enabled":true,"port":3389,"fingerprint":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0","hasCredentials":true},"smbShares":["home"]}"#)
+    let ready: DetectInfo? = decode(#"{"user":"ana","hostname":"box","osName":"Ubuntu 26.04","desktop":"GNOME Shell 50.1","graphicalSession":true,"hasGrd":true,"hasOpenssl":true,"hasApt":true,"hasGi":true,"lanIP":"192.168.1.9","tailscaleName":"box.example.ts.net","sudoNeedsPassword":false,"rdp":{"enabled":true,"port":3390,"fingerprint":"aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44ee55ff66aa11bb22cc33dd44","hasCredentials":true},"loginRdp":{"enabled":true,"port":3389,"fingerprint":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0","hasCredentials":true},"smbShares":["home"]}"#)
     check("detect: a prepared host needs nothing", ready?.supported == true && ready?.needsPackages == false
           && ready?.needsSetup == false && ready?.missing.isEmpty == true)
     let bare: DetectInfo? = decode(#"{"user":"u","hostname":"new","desktop":"GNOME Shell 49","hasGrd":false,"hasOpenssl":true,"hasGi":true,"lanIP":"10.0.0.5","sudoNeedsPassword":true}"#)
@@ -329,7 +329,7 @@ func runSelfTest() -> Int32 {
     let noGnome: DetectInfo? = decode(#"{"user":"u","hostname":"srv","desktop":""}"#)
     check("detect: a host without GNOME is not supported", noGnome?.supported == false && noGnome?.missing.count == 4)
     let built = ready.flatMap { makeEnvironment(name: "Estúdio", sshTarget: "ana@box", detect: $0, rdp: $0.rdp!, taken: ["estudio"]) }
-    check("wizard: environment prefers the tailnet name and keeps both doors", built?.rdpHost == "box.tail.ts.net"
+    check("wizard: environment prefers the tailnet name and keeps both doors", built?.rdpHost == "box.example.ts.net"
           && built?.id == "estudio-2" && built?.sessionPort == 3390 && built?.loginPort == 3389
           && built?.smbURL == "smb://192.168.1.9/home" && built?.tailscaleName == "box" && built?.sshTargets == ["ana@box"])
     let lanOnly = bare.flatMap { makeEnvironment(name: "Novo", sshTarget: "u@10.0.0.5", detect: $0,
@@ -560,12 +560,12 @@ func runSelfTest() -> Int32 {
               && normalizeScanPath("~", home: "/home/pi") == "/home/pi" && normalizeScanPath("//var//log", home: nil) == "/var/log"
               && normalizeScanPath("Downloads", home: "/x") == nil && normalizeScanPath("~/x", home: nil) == nil
               && normalizeScanPath("/", home: nil) == "/")
-        let pi = HostEnvironment(id: "raspberry-pi", name: "Raspberry Pi", rdpHost: "rpi.tail.ts.net", sshTargets: ["pi@rpi-ts", "rpi"],
+        let pi = HostEnvironment(id: "raspberry-pi", name: "Raspberry Pi", rdpHost: "rpi.example.ts.net", sshTargets: ["pi@rpi-ts", "rpi"],
                                  sessionPort: 3390, sessionFingerprint: "", lanHost: "192.168.1.20", tailscaleName: "rpi")
         check("deep: agent hosts per environment",
               agentHostCandidates(.localMac(), reportedTailscaleIP: "100.1.1.1") == ["127.0.0.1"]
               && agentHostCandidates(pi, reportedTailscaleIP: nil)
-                == ["rpi.tail.ts.net", "rpi", "192.168.1.20", "rpi-ts"]
+                == ["rpi.example.ts.net", "rpi", "192.168.1.20", "rpi-ts"]
               && agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10").first == "100.64.0.10"
               && agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10").filter { $0 == "100.64.0.10" }.count == 1,
               "\(agentHostCandidates(pi, reportedTailscaleIP: nil)) \(agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10"))")
@@ -704,7 +704,7 @@ func runSelfTest() -> Int32 {
               && fvAct?.ok == true && fvAct?.unlocked == true && fvAct?.auth == true)
         let rpiCands = rpiAgentCandidates(environments: [env, pi])
         check("lan: rpi bridge candidates include configured hosts without duplicates",
-              rpiCands.contains("rpi.tail.ts.net") && rpiCands.contains("192.168.1.20")
+              rpiCands.contains("rpi.example.ts.net") && rpiCands.contains("192.168.1.20")
               && Set(rpiCands).count == rpiCands.count)
 
         // PS4 and Smart TV environments & models.

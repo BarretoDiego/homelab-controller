@@ -2634,7 +2634,7 @@ struct SetupSection: View {
         Group {
             SectionHeader(title: "Novo ambiente", subtitle: "O app fala com o host por SSH, com a chave deste Mac. Use usuario@endereço ou um alias do seu ~/.ssh/config.")
             NeonField(label: "Nome do ambiente", prompt: "Estúdio, Escritório…", text: $wizard.name, icon: "tag")
-            NeonField(label: "Destino SSH", prompt: "usuario@host.tailnet.ts.net", text: $wizard.sshTarget, icon: "terminal")
+            NeonField(label: "Destino SSH", prompt: "usuario@host.sua-tailnet.ts.net", text: $wizard.sshTarget, icon: "terminal")
                 .onChange(of: wizard.sshTarget) { _ in wizard.sshState = .idle }
             if !wizard.target.isEmpty && !validSSHTarget(wizard.target) {
                 status("Destino inválido: use só usuario@host, um IP ou um alias.", "exclamationmark.triangle.fill", Neon.amber)

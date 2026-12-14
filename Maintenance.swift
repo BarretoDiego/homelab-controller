@@ -1541,7 +1541,7 @@ struct MaintenanceSection: View {
                         Text("Diretório (cwd)")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.6))
-                        TextField("Ex: /Users/demo/Developer", text: $center.promptCwd)
+                        TextField("Ex: ~/Developer", text: $center.promptCwd)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.white.opacity(0.92))

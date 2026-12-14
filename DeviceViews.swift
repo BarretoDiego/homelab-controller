@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // Dedicated first-class views for PlayStation 4 (GoldHEN) and Smart TVs (Samsung Tizen / LG webOS),
-// all bridged through the Raspberry Pi (`demo-rpi:7420`).
+// all bridged through the Raspberry Pi (`rpi:7420`).
 
 // MARK: - PS4 Dashboard
 
@@ -20,7 +20,7 @@ struct Ps4DashboardView: View {
 
     private var ps4: Ps4StatusResponse? { model.ps4Status }
     private var webdavURL: URL? {
-        URL(string: ps4?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465")
+        ps4?.webdavUrl.flatMap(URL.init(string:))
     }
 
     private var stateBadge: (label: String, color: Color) {
@@ -92,8 +92,8 @@ struct Ps4DashboardView: View {
 
     private var healthCard: some View {
         let badge = stateBadge
-        let ip = ps4?.ip ?? model.env.lanHost ?? "192.168.1.92"
-        let mac = ps4?.mac ?? model.env.macAddress ?? "02:00:00:00:00:06"
+        let ip = ps4?.ip ?? model.env.lanHost ?? "—"
+        let mac = ps4?.mac ?? model.env.macAddress ?? "—"
         let fw = ps4?.firmware.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
         let app = ps4?.runningApp.flatMap { $0.isEmpty ? nil : $0 }
         let pingText = ps4?.pingMs.map { String(format: "%.1f ms", $0) } ?? "—"
@@ -463,7 +463,7 @@ struct Ps4FilesView: View {
                 SectionHeader(kicker: model.env.name, title: "Arquivos PS4 (FTP)")
                 Spacer()
                 Button {
-                    if let url = URL(string: model.ps4Status?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465") {
+                    if let raw = model.ps4Status?.webdavUrl, let url = URL(string: raw) {
                         NSWorkspace.shared.open(url)
                     }
                 } label: { Label("WebDAV Finder", systemImage: "folder") }

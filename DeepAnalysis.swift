@@ -187,10 +187,7 @@ func agentVersionAtLeast(_ version: String, _ minimum: String) -> Bool {
 }
 
 /// Tailscale addresses of the nodes this app was built for, used when the host has not reported its own yet.
-private let knownTailscaleIPs: [(match: [String], ip: String)] = [
-    (["raspberry", "rpi", "raspberrypi", "pi"], "100.64.0.20"),
-    (["home lab", "homelab", "lab"], "100.64.0.10"),
-]
+private let knownTailscaleIPs: [(match: [String], ip: String)] = []
 
 /// Hosts to try for an environment's agent, most reliable first, without duplicates.
 /// The local Mac always talks to the loopback agent.
@@ -234,9 +231,7 @@ func rpiAgentCandidates(environments: [HostEnvironment]) -> [String] {
     if let rpi = environments.first(where: \.isRpi) {
         for host in agentHostCandidates(rpi, reportedTailscaleIP: nil) { add(host) }
     }
-    for fallback in ["100.64.0.20", "192.168.1.123", "demo-rpi.example.ts.net"] {
-        add(fallback)
-    }
+    // Additional bridge hosts are configured per environment (tailscaleName / lanHost / rdpHost).
     return out
 }
 
@@ -260,7 +255,7 @@ func probeRpiAgentClient(environments: [HostEnvironment], token: String) async -
     }
 }
 
-/// `HostName` that ~/.ssh/config gives an alias (`ssh -G`), so a LAN-only alias like `rpi` → `demorpi.local`
+/// `HostName` that ~/.ssh/config gives an alias (`ssh -G`), so a LAN-only alias like `rpi` → `rpi.local`
 /// can still reach the agent when the Tailscale path is slow.
 func sshConfigHostName(_ alias: String) async -> String? {
     guard validSSHTarget(alias), !alias.contains("@") else { return nil }

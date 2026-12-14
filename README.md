@@ -1,5 +1,9 @@
 # Home Lab
 
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+[![SelfStream Hub](https://img.shields.io/badge/suite-SelfStream%20Hub-0f766e)](https://selfsuite.diegobarreto.dev/apps/homelab-controller)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](#instalar)
+
 App de barra de menus para macOS que monitora e controla uma máquina Linux com GNOME pela rede:
 área de trabalho remota com tela virtual (funciona sem monitor ligado no host), métricas, arquivos,
 serviços, containers, portas, Tailscale e Cloudflare.
@@ -30,7 +34,19 @@ Tudo passa por SSH. Nada fica instalado nem escutando no host além do RDP do pr
 
 No Mac (macOS 14 ou mais novo; o vidro usa o Liquid Glass a partir do macOS 26):
 
-1. Baixe o `Home-Lab-<versão>.dmg` da [última versão](https://github.com/BarretoDiego/homelab-controller/releases/latest)
+Escolha uma das três formas:
+
+```sh
+# Homebrew
+brew install --cask barretodiego/tap/homelab-controller
+
+# Terminal (sem aviso do Gatekeeper)
+curl -fsSL https://selfsuite.diegobarreto.dev/install.sh | bash -s -- homelab-controller
+```
+
+Ou manualmente:
+
+1. Baixe o `Home-Lab-<versão>.dmg` (ou `homelab-controller-macos.dmg`) da [última versão](https://github.com/BarretoDiego/homelab-controller/releases/latest)
    e arraste o app para Applications. Ele não é assinado pela Apple: na primeira vez, botão direito › Abrir.
 2. `brew install freerdp`. Para acesso de fora de casa, Tailscale no Mac e no host.
 3. Abra o app e siga o assistente **Novo ambiente**.

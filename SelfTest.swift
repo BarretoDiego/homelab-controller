@@ -565,7 +565,7 @@ func runSelfTest() -> Int32 {
         check("deep: agent hosts per environment",
               agentHostCandidates(.localMac(), reportedTailscaleIP: "100.1.1.1") == ["127.0.0.1"]
               && agentHostCandidates(pi, reportedTailscaleIP: nil)
-                == ["100.64.0.20", "rpi.tail.ts.net", "rpi", "192.168.1.20", "rpi-ts"]
+                == ["rpi.tail.ts.net", "rpi", "192.168.1.20", "rpi-ts"]
               && agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10").first == "100.64.0.10"
               && agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10").filter { $0 == "100.64.0.10" }.count == 1,
               "\(agentHostCandidates(pi, reportedTailscaleIP: nil)) \(agentHostCandidates(env, reportedTailscaleIP: "100.64.0.10"))")
@@ -703,9 +703,8 @@ func runSelfTest() -> Int32 {
               pingAct?.ok == true && pingAct?.online == true && pingAct?.filevaultLocked == true && pingAct?.openPorts == [22]
               && fvAct?.ok == true && fvAct?.unlocked == true && fvAct?.auth == true)
         let rpiCands = rpiAgentCandidates(environments: [env, pi])
-        check("lan: rpi bridge candidates include configured and fallback hosts without duplicates",
-              rpiCands.contains("100.64.0.20") && rpiCands.contains("192.168.1.123")
-              && rpiCands.contains("demo-rpi.example.ts.net")
+        check("lan: rpi bridge candidates include configured hosts without duplicates",
+              rpiCands.contains("rpi.tail.ts.net") && rpiCands.contains("192.168.1.20")
               && Set(rpiCands).count == rpiCands.count)
 
         // PS4 and Smart TV environments & models.

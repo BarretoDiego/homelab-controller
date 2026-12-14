@@ -88,7 +88,7 @@ final class NetworkCenter: ObservableObject {
                 lanError = resp.error ?? "O Raspberry Pi retornou erro ao listar a rede."
             }
         } else {
-            lanError = "Raspberry Pi (demo-rpi) não respondeu via HTTP :7420 nem SSH."
+            lanError = "A ponte Raspberry Pi não respondeu via HTTP :7420 nem SSH."
         }
     }
 
@@ -1277,7 +1277,7 @@ struct LanDeviceEditorSheet: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Nome *").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    TextField("Ex.: DemoHomeLab", text: $name).textFieldStyle(.roundedBorder)
+                    TextField("Ex.: MeuHomeLab", text: $name).textFieldStyle(.roundedBorder)
                 }
                 GridRow {
                     Text("MAC *").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
@@ -1372,7 +1372,7 @@ struct FileVaultUnlockSheet: View {
     var onUnlock: (String, String) async -> (ok: Bool, detail: String)
     @Environment(\.dismiss) private var dismiss
 
-    @State private var username = "user"
+    @State private var username = NSUserName()
     @State private var password = ""
     @State private var working = false
     @State private var feedback: (text: String, isError: Bool)?
@@ -1391,7 +1391,7 @@ struct FileVaultUnlockSheet: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Usuário").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    TextField("user", text: $username).textFieldStyle(.roundedBorder)
+                    TextField("usuario", text: $username).textFieldStyle(.roundedBorder)
                 }
                 GridRow {
                     Text("Senha").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)

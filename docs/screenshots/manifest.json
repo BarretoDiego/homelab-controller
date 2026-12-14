@@ -1,0 +1,9 @@
+[
+  {
+    "file": "visao-geral.png",
+    "feature": "Visão geral do host no macOS",
+    "platform": "macOS",
+    "alt": "Janela principal do Home Lab no macOS exibindo saúde do host, CPU, memória, GPU, rede, ações rápidas de RDP/SSH/Docker/Cache, discos, atualizações e serviços",
+    "caption": "Visão geral no macOS com métricas em tempo real (CPU, RAM, GPU, discos e rede), ações rápidas (Conectar RDP, SSH, cofres, limpeza, Docker, energia) e dock de seções."
+  }
+]

@@ -995,7 +995,7 @@ final class Model: ObservableObject {
     }
 
     /// Calls a command on the Raspberry Pi bridge regardless of which environment is currently selected.
-    /// Tries the HTTP :7420 agent on `demo-rpi` first, falling back to SSH (`rpi-ts`, `rpi`) running `homelab-host.py`.
+    /// Tries the HTTP :7420 agent on the Raspberry Pi bridge first, falling back to SSH (`rpi-ts`, `rpi`) running `homelab-host.py`.
     func callRpiCommand<T: Decodable>(_ command: String, params: [String: Any] = [:],
                                       timeout: TimeInterval = 30, as type: T.Type = T.self) async -> T? {
         if let token = readAgentToken() {
@@ -1108,7 +1108,7 @@ final class Model: ObservableObject {
     // MARK: PS4 (via Raspberry Pi bridge)
 
     private var ps4BaseParams: [String: Any] {
-        var params: [String: Any] = ["ip": env.lanHost ?? "192.168.1.92"]
+        var params: [String: Any] = ["ip": env.lanHost ?? ""]
         if let mac = env.macAddress, !mac.isEmpty { params["mac"] = mac }
         return params
     }

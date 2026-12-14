@@ -3380,7 +3380,6 @@ AI_MAC_APP_CATALOG = [
 
 def _ai_default_cwd():
     for candidate in (
-        "~/Developer/personal/homelab",
         os.path.join(HOME, "Developer", "personal", "homelab"),
     ):
         if os.path.isdir(candidate):

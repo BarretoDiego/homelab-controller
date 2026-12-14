@@ -22,7 +22,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${GITHUB_REF_NAME#v}" \
                                   -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" Info.plist
       - name: Build, self-test and package
-        run: ./build.sh --ci
+        run: |
+          ./build.sh --ci
+          cp dist/Home-Lab-*.dmg dist/homelab-controller-macos.dmg
       - uses: actions/upload-artifact@v5
         with:
           name: mac

@@ -456,7 +456,7 @@ struct PanelView: View {
 
             HStack(alignment: .top, spacing: 0) {
                 QuickOrb(icon: "folder.fill", title: "Finder", detail: "WebDAV", theme: theme) {
-                    if let url = URL(string: ps4?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465") {
+                    if let raw = ps4?.webdavUrl, let url = URL(string: raw) {
                         NSWorkspace.shared.open(url)
                     }
                 }
@@ -1222,7 +1222,7 @@ struct PanelView: View {
             Spacer()
             if model.env.isPs4 {
                 Button {
-                    if let url = URL(string: model.ps4Status?.webdavUrl ?? "https://homelab.sua-tailnet.ts.net:8465") {
+                    if let raw = model.ps4Status?.webdavUrl, let url = URL(string: raw) {
                         NSWorkspace.shared.open(url)
                     }
                 } label: { Label("Finder", systemImage: "folder") }

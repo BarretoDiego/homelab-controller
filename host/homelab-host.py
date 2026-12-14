@@ -3608,7 +3608,6 @@ AI_CLI_CATALOG = [
 
 def _ai_default_cwd():
     for candidate in (
-        "~/Developer/personal/homelab",
         os.path.join(HOME, "Developer", "personal", "homelab"),
     ):
         if os.path.isdir(candidate):
@@ -3993,188 +3992,7 @@ LAN_MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$")
 LAN_IPV4_RE = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 LAN_USER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-DEFAULT_LAN_DEVICES = [
-    {
-        "id": "gateway",
-        "name": "ISP Router",
-        "hostname": "vivo-fibra",
-        "ip": "192.168.1.1",
-        "altIps": [],
-        "mac": "02:00:00:00:00:10",
-        "altMacs": [],
-        "vendor": "MitraStar Technology Corp.",
-        "role": "gateway",
-        "tailscaleIp": None,
-        "tailscaleName": None,
-        "wolCapable": False,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "ap",
-        "name": "WiFi AP",
-        "hostname": "archer-ax73",
-        "ip": "192.168.1.2",
-        "altIps": [],
-        "mac": "02:00:00:00:00:11",
-        "altMacs": [],
-        "vendor": "TP-Link",
-        "role": "ap",
-        "tailscaleIp": None,
-        "tailscaleName": None,
-        "wolCapable": False,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "homelab",
-        "name": "DemoHomeLab",
-        "hostname": "DemoHomeLab",
-        "ip": "192.168.1.38",
-        "altIps": ["192.168.1.160"],
-        "mac": "02:AA:BB:00:00:01",
-        "altMacs": ["02:00:00:00:00:02"],
-        "vendor": "GIGA-BYTE / Intel",
-        "role": "server",
-        "tailscaleIp": "100.64.0.10",
-        "tailscaleName": "demo-homelab",
-        "wolCapable": True,
-        "managedHost": "homelab",
-        "sshAlias": "homelab",
-        "sshUser": "admin",
-        "capabilities": ["ping", "wake", "suspend", "reboot", "poweroff"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "mac",
-        "name": "Mac mini M4",
-        "hostname": "Demo-Mac-mini",
-        "ip": "192.168.1.49",
-        "altIps": ["192.168.1.77"],
-        "mac": "02:00:00:00:00:03",
-        "altMacs": ["02:00:00:00:00:12"],
-        "vendor": "Apple",
-        "role": "workstation",
-        "tailscaleIp": "100.64.0.30",
-        "tailscaleName": "demo-mac",
-        "wolCapable": True,
-        "managedHost": "mac",
-        "sshAlias": "mac",
-        "sshUser": "user",
-        "capabilities": ["ping", "wake", "suspend", "reboot", "poweroff", "unlock-filevault"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "rpi",
-        "name": "DemoRPi",
-        "hostname": "DemoRPi",
-        "ip": "192.168.1.123",
-        "altIps": [],
-        "mac": "02:00:00:00:00:13",
-        "altMacs": [],
-        "vendor": "Raspberry Pi Foundation",
-        "role": "bridge",
-        "tailscaleIp": "100.64.0.20",
-        "tailscaleName": "demo-rpi",
-        "wolCapable": False,
-        "managedHost": "rpi",
-        "sshAlias": None,
-        "sshUser": "admin",
-        "capabilities": ["ping", "reboot", "poweroff"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "s24",
-        "name": "Galaxy S24",
-        "hostname": "demo-s24",
-        "ip": "192.168.1.7",
-        "altIps": [],
-        "mac": "02:00:00:00:00:14",
-        "altMacs": [],
-        "vendor": "Samsung",
-        "role": "mobile",
-        "tailscaleIp": "100.64.0.40",
-        "tailscaleName": "demo-s24",
-        "wolCapable": False,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "tv",
-        "name": "TV Sala",
-        "hostname": "DEMO-TV-55",
-        "ip": "192.168.1.150",
-        "altIps": [],
-        "mac": "02:00:00:00:00:04",
-        "altMacs": [],
-        "vendor": "Samsung",
-        "role": "tv",
-        "tailscaleIp": None,
-        "tailscaleName": None,
-        "wolCapable": True,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping", "wake", "tv-control"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "lg-tv",
-        "name": "LG webOS TV",
-        "hostname": "LGwebOSTV",
-        "ip": "192.168.1.94",
-        "altIps": [],
-        "mac": "02:00:00:00:00:05",
-        "altMacs": [],
-        "vendor": "LG Electronics",
-        "role": "tv",
-        "tailscaleIp": None,
-        "tailscaleName": None,
-        "wolCapable": True,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping", "wake", "tv-control"],
-        "known": True,
-        "lastSeen": None,
-    },
-    {
-        "id": "ps4",
-        "name": "PS4-Demo (FW 11.52 · GoldHEN)",
-        "hostname": "PS4-Demo",
-        "ip": "192.168.1.92",
-        "altIps": [],
-        "mac": "02:00:00:00:00:06",
-        "altMacs": [],
-        "vendor": "Sony / Foxconn",
-        "role": "console",
-        "tailscaleIp": None,
-        "tailscaleName": None,
-        "wolCapable": False,
-        "managedHost": None,
-        "sshAlias": None,
-        "sshUser": None,
-        "capabilities": ["ping", "ftp", "binloader", "remote-play"],
-        "known": True,
-        "lastSeen": None,
-    },
-]
+DEFAULT_LAN_DEVICES = []  # Populated dynamically via ARP/Tailscale discovery and ~/.config/homelab-agent/lan-devices.json
 
 
 def _lan_now_iso():
@@ -5046,7 +4864,7 @@ def _lan_ssh_power_fallback(dev, ip, action, password=""):
         if dev["sshAlias"] == "mac":
             targets.append("mac-eth")
     if ip:
-        user = (dev.get("sshUser") if dev else None) or ("user" if is_mac else "admin")
+        user = (dev.get("sshUser") if dev else None) or os.environ.get("USER", "admin")
         targets.append("%s@%s" % (user, ip))
 
     if is_mac:
@@ -5385,7 +5203,7 @@ def cmd_lan_device_action(p):
         }
 
     if action == "unlock-filevault":
-        username = (p.get("username") or (dev.get("sshUser") if dev else None) or "user").strip()
+        username = (p.get("username") or (dev.get("sshUser") if dev else None) or os.environ.get("USER", "admin")).strip()
         password = p.get("password", "")
         unlock_ip = primary_ip
         if unlock_ip and not _lan_tcp_open(unlock_ip, 22, timeout=1.0) and len(target_ips) > 1:
@@ -5407,9 +5225,9 @@ def cmd_lan_device_action(p):
 
 # ----------------------------------------- PS4 (OrbisOS/GoldHEN) & Smart TV
 
-PS4_DEFAULT_IP = "192.168.1.92"
-PS4_DEFAULT_MAC = "02:00:00:00:00:06"
-PS4_WEBDAV_URL = "https://homelab.sua-tailnet.ts.net:8465"
+PS4_DEFAULT_IP = os.environ.get("PS4_DEFAULT_IP", "")
+PS4_DEFAULT_MAC = os.environ.get("PS4_DEFAULT_MAC", "")
+PS4_WEBDAV_URL = os.environ.get("PS4_WEBDAV_URL", "")
 TV_TOKENS_PATH = os.path.expanduser("~/.config/homelab-agent/tv-tokens.json")
 SAMSUNG_APP_NAME_B64 = "SG9tZSBMYWI="  # "Home Lab"
 
@@ -5932,7 +5750,7 @@ def cmd_ps4_status(p):
         "online": online,
         "state": state,
         "pingMs": ping_ms,
-        "hostName": (ddp.get("hostName") if ddp else None) or (dev.get("hostname") if dev else None) or "PS4-Demo",
+        "hostName": (ddp.get("hostName") if ddp else None) or (dev.get("hostname") if dev else None) or "PS4",
         "hostId": ddp.get("hostId") if ddp else None,
         "firmware": ddp.get("firmware") if ddp else None,
         "runningApp": ddp.get("runningApp") if ddp else None,
@@ -6273,8 +6091,8 @@ def _tv_resolve_target(p):
         fallback_id = "lg-tv" if req_brand == "lg" else "tv"
         dev = _lan_find_catalog_device(catalog, device_id=fallback_id)
 
-    ip = req_ip or (dev.get("ip") if dev else None) or ("192.168.1.94" if req_brand == "lg" else "192.168.1.150")
-    mac = req_mac or (dev.get("mac") if dev else None) or ("02:00:00:00:00:05" if req_brand == "lg" else "02:00:00:00:00:04")
+    ip = req_ip or (dev.get("ip") if dev else None) or ""
+    mac = req_mac or (dev.get("mac") if dev else None) or ""
     brand = req_brand or _tv_infer_brand_from_dev(dev)
     resolved_id = (dev.get("id") if dev else None) or dev_id or ("lg-tv" if brand == "lg" else "tv")
     return resolved_id, ip, mac, brand, dev
@@ -6734,7 +6552,7 @@ def cmd_tv_action(p):
     if action == "wake":
         if not mac:
             return {"ok": False, "id": resolved_id, "ip": ip, "action": "wake", "error": "MAC da TV não encontrado para Wake-on-LAN."}
-        wake_res = cmd_lan_wake({"deviceId": resolved_id, "ip": ip, "mac": mac, "broadcast": "192.168.1.255"})
+        wake_res = cmd_lan_wake({"deviceId": resolved_id, "ip": ip, "mac": mac, "broadcast": _lan_detect_network().get("broadcast") or "192.168.1.255"})
         wake_res["action"] = "wake"
         wake_res["brand"] = brand or "unknown"
         wake_res["ip"] = ip
